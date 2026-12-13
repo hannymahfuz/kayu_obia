@@ -1,0 +1,105 @@
+# Profil aturan VHR/drone (resolusi <= ~0,5 m): deteksi tumpukan kayu individu.
+# Semua ambang bisa disetel; nanti dibaca dari tabel `aturan` di DB. Satuan jarak/luas: meter.
+# Fitur yang dipakai bebas skala DN sensor (rasio, indeks, koefisien variasi, kecerahan relatif terhadap
+# median citra), sehingga aturan yang sama berlaku untuk GeoTIFF uint8 maupun uint16.
+# PERHATIAN: ambang awal ini disetel pada citra SINTETIS (kayu_obia.sintetis); wajib disetel ulang dengan
+# citra VHR/drone nyata sebelum dipakai operasional.
+profil: vhr
+versi: 1
+deskripsi: Tumpukan kayu individu pada citra VHR/drone (RGB atau RGB-NIR)
+
+segmentasi:
+  langkah_m: 2.4          # jarak grid SLIC
+  kekompakan: 0.4         # bobot ruang relatif terhadap warna ternormalisasi (0..1)
+  iterasi: 8
+  haluskan_m: 0.9         # band dihaluskan sebelum SLIC agar pola garis batang tidak memecah superpiksel
+  jendela_tekstur_m: 1.5  # jendela varians lokal / koefisien variasi
+  gabung:
+    ambang: 0.12          # jarak rata-rata fitur (band + tekstur) maksimum untuk digabung
+    bobot_tekstur: 0.3
+    ronde: 12
+    luas_maks_m2: 3000
+
+konteks:
+  bukaan:                 # piksel tanah terbuka (masker konteks): tidak hijau, tidak gelap
+    - {peta: indeks_hijau, maks: 0.06}
+    - {peta: kecerahan_rel, min: 0.9}
+  maks_jarak_m: 30
+  cincin_m: 1.5
+
+ambang_skor: 0.35
+
+# ---- tingkat 1: superpiksel hasil SLIC + penggabungan (spektral, tekstur, konteks)
+kelas:
+  tumpukan_kayu:
+    syarat:
+      - {fitur: koherensi_gradien, min: 0.6, lunak: 0.25, bobot: 2}
+      - {fitur: cv_objek, min: 0.1, lunak: 0.06, bobot: 2}
+      - {fitur: gradien_rel, min: 0.07, lunak: 0.04}
+      - {fitur: gradien_bersih, maks: 0.3, lunak: 0.2, bobot: 2}
+      - {fitur: indeks_hijau, maks: 0.08, lunak: 0.06}
+      - {fitur: ndvi, maks: 0.35, lunak: 0.15, opsional: true}
+      - {fitur: kecerahan_rel, min: 0.6, maks: 6.0, lunak: 0.5}
+      - {fitur: frak_bukaan_sekitar, min: 0.3, lunak: 0.3}
+  tanah_terbuka:
+    syarat:
+      - {fitur: indeks_hijau, maks: 0.06, lunak: 0.06}
+      - {fitur: ndvi, maks: 0.3, lunak: 0.15, opsional: true}
+      - {fitur: cv_objek, maks: 0.1, lunak: 0.06, bobot: 2}
+      - {fitur: kecerahan_rel, min: 0.7, maks: 6.0, lunak: 0.5}
+  vegetasi:
+    syarat:
+      - {fitur: indeks_hijau, min: 0.12, lunak: 0.08, bobot: 2}
+      - {fitur: ndvi, min: 0.45, lunak: 0.2, opsional: true}
+  bangunan_atap:
+    syarat:   # seng/abu-abu terang
+      - {fitur: cv_objek, maks: 0.06, lunak: 0.04, bobot: 2}
+      - {fitur: rasio_biru, min: 0.30, lunak: 0.04}
+      - {fitur: kecerahan_rel, min: 3.0, maks: 6.0, lunak: 1.0}
+    alternatif:
+      - syarat:   # genteng merah
+          - {fitur: cv_objek, maks: 0.06, lunak: 0.04, bobot: 2}
+          - {fitur: rasio_merah, min: 0.55, lunak: 0.06}
+      - syarat:   # atap biru
+          - {fitur: cv_objek, maks: 0.06, lunak: 0.04, bobot: 2}
+          - {fitur: rasio_biru, min: 0.45, lunak: 0.05}
+          - {fitur: kecerahan_rel, min: 1.5, lunak: 0.5}
+  air:
+    syarat:
+      - {fitur: rasio_biru, min: 0.36, lunak: 0.06, bobot: 2}
+      - {fitur: kecerahan_rel, maks: 1.5, lunak: 0.5}
+      - {fitur: cv_objek, maks: 0.15, lunak: 0.1}
+      - {fitur: ndwi, min: 0.0, lunak: 0.3, opsional: true}
+  awan_bayangan:
+    syarat:   # awan: sangat terang dan halus
+      - {fitur: kecerahan_rel, min: 6.0, lunak: 2.0}
+      - {fitur: cv_objek, maks: 0.1, lunak: 0.06}
+    alternatif:
+      - syarat:  # bayangan: gelap, bukan biru (bukan air), bukan hijau terang
+          - {fitur: kecerahan_rel, maks: 0.35, lunak: 0.2}
+          - {fitur: rasio_biru, maks: 0.33, lunak: 0.06}
+
+# ---- tingkat 2: objek gabungan sekelas (bentuk); diterapkan berurutan
+tingkat2:
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, maks: 6, lunak: 3}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, min: 3000, lunak: 500}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: kepersegian, maks: 0.4, lunak: 0.1}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: lebar_m, maks: 1.8, lunak: 0.6}]}
+  - dari: awan_bayangan   # atap seng sangat terang yang lolos sebagai awan: persegi dan tidak luas
+    ke: bangunan_atap
+    syarat:
+      - {fitur: kepersegian, min: 0.8, lunak: 0.08}
+      - {fitur: luas_m2, min: 15, maks: 2500, lunak: 10}
+  - {dari: bangunan_atap, ke: tanah_terbuka, syarat: [{fitur: kepersegian, maks: 0.6, lunak: 0.1}]}
+  - dari: tanah_terbuka
+    ke: bangunan_atap
+    syarat:
+      - {fitur: kepersegian, min: 0.8, lunak: 0.08}
+      - {fitur: luas_m2, min: 15, maks: 2500, lunak: 10}
+      - {fitur: kontras_tepi, min: 0.15, lunak: 0.08}
+      - {fitur: cv_objek, maks: 0.06, lunak: 0.04}
+
+kelas_keluaran: [tumpukan_kayu]
+label_keluaran:
+  tumpukan_kayu: tumpukan_kayu
+luas_min_m2: 6

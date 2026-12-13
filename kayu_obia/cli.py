@@ -1,0 +1,91 @@
+"""Antarmuka baris perintah.
+
+  python -m kayu_obia.cli sentinel2 --aoi <geojson|minlon,minlat,maxlon,maxlat> --mulai 2026-05-01 \
+      --akhir 2026-10-31 --keluar keluaran/s2 [--acuan-mulai ... --acuan-akhir ...] [--aturan berkas.yaml]
+  python -m kayu_obia.cli vhr --citra citra.tif --keluar keluaran/vhr [--band red,green,blue,nir]
+  python -m kayu_obia.cli sintetis --keluar data/sintetis [--ukuran 3072] [--seed 0]
+"""
+
+import argparse
+import json
+import logging
+from datetime import date
+
+from kayu_obia.perangkat import atur_thread
+
+
+def _tanggal(s: str) -> date:
+    return date.fromisoformat(s)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="kayu_obia", description="OBIA deteksi penumpukan kayu (TPn/TPK)")
+    ap.add_argument("--perangkat", help="cuda / cpu (bawaan: cuda bila ada)")
+    ap.add_argument("--thread", type=int, default=0, help="jumlah thread CPU torch")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="perintah", required=True)
+
+    s2 = sub.add_parser("sentinel2", help="penapisan kandidat TPn/TPK dari Sentinel-2 L2A")
+    s2.add_argument("--aoi", required=True)
+    s2.add_argument("--mulai", required=True, type=_tanggal)
+    s2.add_argument("--akhir", required=True, type=_tanggal)
+    s2.add_argument("--acuan-mulai", type=_tanggal)
+    s2.add_argument("--acuan-akhir", type=_tanggal)
+    s2.add_argument("--keluar", required=True)
+    s2.add_argument("--aturan", default="sentinel2")
+    s2.add_argument("--cache")
+    s2.add_argument("--resolusi", type=float, default=10.0)
+    s2.add_argument("--tanpa-cuplikan", action="store_true")
+
+    vh = sub.add_parser("vhr", help="deteksi tumpukan kayu pada GeoTIFF VHR/drone")
+    vh.add_argument("--citra", required=True)
+    vh.add_argument("--keluar", required=True)
+    vh.add_argument("--aturan", default="vhr")
+    vh.add_argument("--band", help="urutan band, mis. red,green,blue,nir")
+    vh.add_argument("--tile", type=int, default=2048)
+    vh.add_argument("--tumpang", type=int, default=256)
+    vh.add_argument("--tanpa-cuplikan", action="store_true")
+
+    si = sub.add_parser("sintetis", help="buat citra VHR sintetis berlabel + poligon acuan")
+    si.add_argument("--keluar", required=True)
+    si.add_argument("--ukuran", type=int, default=3072)
+    si.add_argument("--resolusi", type=float, default=0.3)
+    si.add_argument("--seed", type=int, default=0)
+    si.add_argument("--rgb", action="store_true", help="tulis hanya RGB (tanpa NIR)")
+
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(levelname)s %(message)s")
+    atur_thread(a.thread)
+
+    if a.perintah == "sentinel2":
+        from kayu_obia.sentinel2 import jalankan_sentinel2
+
+        hasil = jalankan_sentinel2(
+            a.aoi, a.mulai, a.akhir, a.keluar, a.acuan_mulai, a.acuan_akhir, a.aturan, a.cache, a.perangkat,
+            a.resolusi, not a.tanpa_cuplikan,
+        )
+    elif a.perintah == "vhr":
+        from kayu_obia.vhr import jalankan_vhr
+
+        hasil = jalankan_vhr(
+            a.citra, a.keluar, a.aturan, a.band.split(",") if a.band else None, a.tile, a.tumpang, a.perangkat,
+            not a.tanpa_cuplikan,
+        )
+    else:
+        from pathlib import Path
+
+        from kayu_obia import sintetis
+
+        ad = sintetis.buat_adegan((a.ukuran, a.ukuran), a.resolusi, a.seed)
+        k = Path(a.keluar)
+        nama = f"sintetis_{a.ukuran}_s{a.seed}{'_rgb' if a.rgb else ''}"
+        sintetis.tulis_geotiff(k / f"{nama}.tif", ad, "rgb" if a.rgb else "rgbn")
+        sintetis.tulis_acuan(k / f"{nama}_acuan.geojson", ad)
+        hasil = {"citra": str(k / f"{nama}.tif"), "acuan": str(k / f"{nama}_acuan.geojson"),
+                 "jumlah_tumpukan": len(ad.tumpukan)}
+    print(json.dumps(hasil, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

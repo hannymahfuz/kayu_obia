@@ -1,0 +1,93 @@
+# Profil aturan Sentinel-2 (10 m): PENAPISAN kandidat bukaan TPn/TPK baru, bukan tumpukan individu.
+# Kelas `tumpukan_kayu` pada profil ini berarti "kandidat lokasi TPn/TPK" (label keluaran kandidat_tpn_tpk):
+# bukaan baru (hutan di periode acuan, terbuka di periode kini), luas 0,03-6 ha, tidak memanjang (bukan jalan),
+# dekat jalan sarad. Kandidat perlu dipastikan dengan citra VHR/drone.
+profil: sentinel2
+versi: 1
+deskripsi: Penapisan kandidat TPn/TPK dari Sentinel-2 L2A (dua periode)
+
+sentinel2:
+  stac: https://earth-search.aws.element84.com/v1
+  maks_awan_adegan: 80      # eo:cloud_cover adegan (%) untuk pencarian
+  maks_adegan: 6            # adegan terjernih per periode yang dipakai komposit
+  min_jernih: 0.3           # fraksi jernih minimum di AOI agar adegan dipakai
+  scl_valid: [4, 5, 6, 7, 11]  # vegetasi, tanah, air, tak terklasifikasi, salju (SCL)
+  pelebaran_awan_m: 40      # pelebaran masker awan/bayangan SCL 3,8,9,10
+  bobot_dndvi_segmentasi: 2.0
+  paralel: 8
+
+segmentasi:
+  langkah_m: 30
+  kekompakan: 0.3
+  iterasi: 10
+  jendela_tekstur_m: 30
+  gabung:
+    ambang: 0.15
+    bobot_tekstur: 0.3
+    ronde: 10
+    luas_maks_m2: 100000
+
+# piksel bukaan baru: hutan di acuan, terbuka di kini
+bukaan_baru:
+  - {peta: ndvi_acuan, min: 0.6}
+  - {peta: ndvi, maks: 0.5}
+  - {peta: dndvi, min: 0.2}
+
+konteks:
+  bukaan:                     # piksel tanah terbuka saat ini (konteks jarak)
+    - {peta: ndvi, maks: 0.4}
+    - {peta: bsi, min: -0.05}
+  jalan_objek:                # objek tingkat 1 yang dianggap jalan: terbuka, memanjang, sempit
+    - {fitur: ndvi, maks: 0.5}
+    - {fitur: elongasi, min: 3.0}
+    - {fitur: lebar_m, maks: 60}
+  maks_jarak_m: 500
+  cincin_m: 20
+
+ambang_skor: 0.35
+
+kelas:
+  tumpukan_kayu:              # = kandidat TPn/TPK
+    syarat:
+      - {fitur: frak_bukaan_baru, min: 0.5, lunak: 0.3, bobot: 2}
+      - {fitur: dndvi, min: 0.2, lunak: 0.1}
+      - {fitur: ndvi, maks: 0.45, lunak: 0.15}
+      - {fitur: bsi, min: -0.08, lunak: 0.1}
+      - {fitur: elongasi, maks: 3.5, lunak: 1.0}
+      - {fitur: jarak_jalan_m, maks: 100, lunak: 100, opsional: true}
+  tanah_terbuka:              # terbuka tetapi bukan bukaan baru (lama: jalan lama, ladang, tambang)
+    syarat:
+      - {fitur: ndvi, maks: 0.4, lunak: 0.15}
+      - {fitur: bsi, min: -0.1, lunak: 0.1}
+      - {fitur: frak_bukaan_baru, maks: 0.5, lunak: 0.3}
+  vegetasi:
+    syarat:
+      - {fitur: ndvi, min: 0.5, lunak: 0.15}
+  bangunan_atap:
+    syarat:
+      - {fitur: ndvi, maks: 0.25, lunak: 0.1}
+      - {fitur: kecerahan, min: 0.15, lunak: 0.05}
+      - {fitur: bsi, maks: -0.05, lunak: 0.08}
+      - {fitur: frak_bukaan_baru, maks: 0.3, lunak: 0.2}
+  air:
+    syarat:
+      - {fitur: mndwi, min: 0.1, lunak: 0.15, bobot: 2}
+      - {fitur: ndvi, maks: 0.2, lunak: 0.1}
+  awan_bayangan:              # sisa awan tipis/bayangan yang lolos masker SCL
+    syarat:
+      - {fitur: kecerahan, min: 0.22, lunak: 0.06}
+      - {fitur: ndvi, maks: 0.5, lunak: 0.2}
+    alternatif:
+      - syarat:
+          - {fitur: rata_nir, maks: 0.08, lunak: 0.04}
+          - {fitur: mndwi, maks: 0.0, lunak: 0.1}
+
+tingkat2:
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, maks: 300, lunak: 200}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, min: 60000, lunak: 20000}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: elongasi, min: 4.5, lunak: 1.5}]}
+
+kelas_keluaran: [tumpukan_kayu]
+label_keluaran:
+  tumpukan_kayu: kandidat_tpn_tpk
+luas_min_m2: 300
