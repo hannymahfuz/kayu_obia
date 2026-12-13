@@ -356,9 +356,15 @@ def jalankan_sentinel2(
         ind_ref = peta_indeks(torch.nan_to_num(ref, nan=0.0), nb)
         ind_kini = peta_indeks(torch.nan_to_num(kini, nan=0.0), nb)
         dndvi = ind_ref["ndvi"] - ind_kini["ndvi"]
-        peta = {**ind_kini, "ndvi_acuan": ind_ref["ndvi"], "dndvi": dndvi}
+        peta = {**ind_kini, **{k: torch.nan_to_num(kini[i], nan=0.0) for i, k in enumerate(nb)},
+                "ndvi_acuan": ind_ref["ndvi"], "dndvi": dndvi}
         baru = masker_dari_syarat(at.get("bukaan_baru", []), peta, valid.shape, dev) & valid
-        tambahan = {"dndvi": dndvi, "ndvi_acuan": ind_ref["ndvi"], "frak_bukaan_baru": baru.float()}
+        # kepadatan bukaan baru di sekitar (jendela ~400 m): TPn/TPK terpencil -> rendah; pembukaan lahan luas -> tinggi
+        k = max(3, int(round(float(cfg.get("jendela_kepadatan_m", 400)) / grid.ukuran_piksel)) | 1)
+        padat = torch.nn.functional.avg_pool2d(baru.float()[None, None], k, stride=1, padding=k // 2,
+                                                count_include_pad=False)[0, 0]
+        tambahan = {"dndvi": dndvi, "ndvi_acuan": ind_ref["ndvi"], "frak_bukaan_baru": baru.float(),
+                    "kepadatan_baru_sekitar": padat}
 
     kini_isi = torch.where(valid[None], kini, torch.nan_to_num(kini, nan=0.0))
     hasil = jalankan_obia(
@@ -387,7 +393,7 @@ def jalankan_sentinel2(
         modul_poligon.tulis_geojson(modul_poligon.ke_geojson(bb, grid.crs), keluar / "bukaan_baru.geojson")
     if cuplikan:
         with pw.tahap("cuplikan"):
-            gambar_cuplikan(ref, kini, dnd_np, hasil, pol, bb, grid, keluar / "cuplikan.png")
+            gambar_cuplikan(ref, kini, dnd_np, hasil, pol, bb, grid, keluar / "cuplikan.png", valid.cpu().numpy())
 
     kelas_hitung = {}
     kp = hasil.kelas_piksel[valid.cpu().numpy()]
@@ -422,7 +428,7 @@ def _rgb(x: torch.Tensor) -> np.ndarray:
     return np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1).transpose(1, 2, 0)
 
 
-def gambar_cuplikan(ref, kini, dndvi, hasil, pol, bukaan, grid: Grid, path: Path) -> None:
+def gambar_cuplikan(ref, kini, dndvi, hasil, pol, bukaan, grid: Grid, path: Path, valid_np=None) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -438,7 +444,12 @@ def gambar_cuplikan(ref, kini, dndvi, hasil, pol, bukaan, grid: Grid, path: Path
     for p in bukaan:
         for g in getattr(p.geom, "geoms", [p.geom]):
             ax[1].plot(*g.exterior.xy, color="yellow", lw=0.6)
-    im = ax[2].imshow(np.clip(dndvi, -0.2, 0.6), extent=ext, cmap="magma")
+    cm = matplotlib.colormaps["magma"].copy()
+    cm.set_bad("0.6")  # tanpa data (awan/di luar AOI): abu-abu
+    dv = np.ma.masked_invalid(np.where(hasil.kelas_piksel >= 0, dndvi, np.nan))
+    if valid_np is not None:
+        dv = np.ma.masked_where(~valid_np, dv)
+    im = ax[2].imshow(np.clip(dv, -0.2, 0.6), extent=ext, cmap=cm)
     ax[2].set_title(f"dNDVI + kandidat TPn/TPK (cyan, n={len(pol)})")
     for p in pol:
         for g in getattr(p.geom, "geoms", [p.geom]):

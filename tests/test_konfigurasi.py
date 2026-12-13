@@ -43,7 +43,7 @@ def test_profil_vhr_rgb_hanya_ndvi_opsional():
 
 def test_profil_sentinel2_fitur_tersedia():
     tersedia = _nama_fitur(
-        ["blue", "green", "red", "nir", "swir16", "swir22"], tambahan=("dndvi", "ndvi_acuan", "frak_bukaan_baru")
+        ["blue", "green", "red", "nir", "swir16", "swir22"], tambahan=("dndvi", "ndvi_acuan", "frak_bukaan_baru", "kepadatan_baru_sekitar")
     )
     for nama, opsional in _rujukan(muat_aturan("sentinel2")):
         assert nama in tersedia, nama

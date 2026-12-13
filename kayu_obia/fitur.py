@@ -301,7 +301,19 @@ def tambah_fitur_konteks(
         fitur.nilai[f"jarak_{k}_m"] = torch.full((n,), float("inf"), device=dev).scatter_reduce_(
             0, lab, d.reshape(-1), reduce="amin"
         )
-        frak = F.avg_pool2d(
-            F.pad(msk[None, None].float(), (r, r, r, r), mode="replicate"), 2 * r + 1, stride=1
-        )[0, 0]
-        fitur.nilai[f"frak_{k}_sekitar"] = _jumlah(lab, frak.reshape(-1) * tepi_obj, n) / jml_tepi.clamp(min=1)
+        # hanya tetangga berlabel lain (cincin di luar objek) yang dihitung
+        lp = F.pad(label[None, None].float(), (r, r, r, r), mode="replicate")[0, 0]
+        mp = F.pad(msk[None, None].float(), (r, r, r, r), mode="replicate")[0, 0]
+        lf = label.float()
+        hgt, wid = label.shape
+        beda_m = torch.zeros_like(lf)
+        beda = torch.zeros_like(lf)
+        lompat = max(1, r // 2)  # sampel jendela berjarak agar murah untuk cincin lebar
+        for dy in range(0, 2 * r + 1, lompat):
+            for dx in range(0, 2 * r + 1, lompat):
+                lain = (lp[dy : dy + hgt, dx : dx + wid] != lf).float()
+                beda += lain
+                beda_m += lain * mp[dy : dy + hgt, dx : dx + wid]
+        fitur.nilai[f"frak_{k}_sekitar"] = _jumlah(lab, beda_m.reshape(-1) * tepi_obj, n) / _jumlah(
+            lab, beda.reshape(-1) * tepi_obj, n
+        ).clamp(min=1)

@@ -9,12 +9,13 @@ deskripsi: Penapisan kandidat TPn/TPK dari Sentinel-2 L2A (dua periode)
 sentinel2:
   stac: https://earth-search.aws.element84.com/v1
   maks_awan_adegan: 80      # eo:cloud_cover adegan (%) untuk pencarian
-  maks_adegan: 6            # adegan terjernih per periode yang dipakai komposit
-  min_jernih: 0.3           # fraksi jernih minimum di AOI agar adegan dipakai
-  scl_valid: [4, 5, 6, 7, 11]  # vegetasi, tanah, air, tak terklasifikasi, salju (SCL)
-  pelebaran_awan_m: 40      # pelebaran masker awan/bayangan SCL 3,8,9,10
+  maks_adegan: 12           # adegan terjernih per periode (AOI bisa terbelah 2 petak MGRS: 1 tanggal = 2 adegan)
+  min_jernih: 0.35          # fraksi jernih minimum di AOI agar adegan dipakai
+  scl_valid: [4, 5, 6, 11]  # vegetasi, tanah, air, salju (SCL); 7 (tak terklasifikasi) sering tepi awan
+  pelebaran_awan_m: 60      # pelebaran masker awan/bayangan SCL 3,8,9,10
   bobot_dndvi_segmentasi: 2.0
   paralel: 8
+  jendela_kepadatan_m: 400  # jendela kepadatan bukaan baru sekitar objek
 
 segmentasi:
   langkah_m: 30
@@ -32,6 +33,8 @@ bukaan_baru:
   - {peta: ndvi_acuan, min: 0.6}
   - {peta: ndvi, maks: 0.5}
   - {peta: dndvi, min: 0.2}
+  - {peta: nir, min: 0.12}      # buang bayangan awan yang lolos masker (NIR gelap)
+  - {peta: kecerahan, maks: 0.2} # buang sisa awan tipis (terang)
 
 konteks:
   bukaan:                     # piksel tanah terbuka saat ini (konteks jarak)
@@ -86,6 +89,10 @@ tingkat2:
   - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, maks: 300, lunak: 200}]}
   - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: luas_m2, min: 60000, lunak: 20000}]}
   - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: elongasi, min: 4.5, lunak: 1.5}]}
+  # TPn/TPK = bukaan terpencil di dalam hutan; kandidat yang tepinya sebagian besar bukaan adalah bagian dari
+  # pembukaan lahan luas (kebun/ladang), bukan TPn
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: frak_bukaan_sekitar, min: 0.6, lunak: 0.2}]}
+  - {dari: tumpukan_kayu, ke: tanah_terbuka, syarat: [{fitur: kepadatan_baru_sekitar, min: 0.3, lunak: 0.1}]}
 
 kelas_keluaran: [tumpukan_kayu]
 label_keluaran:
