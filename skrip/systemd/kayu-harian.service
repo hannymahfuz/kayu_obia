@@ -1,0 +1,16 @@
+[Unit]
+Description=kayu_obia pembaruan harian: adegan Sentinel-2 baru -> komposit kini bergulir -> analisis sel
+
+[Service]
+Type=oneshot
+Slice=kayu.slice
+WorkingDirectory=/data/kayu_obia
+Environment=KAYU_AKAR=/data/kayu_obia OMP_NUM_THREADS=4 KAYU_THREAD=4 MKL_NUM_THREADS=4
+MemoryMax=5G
+MemorySwapMax=0
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=20h
+ExecStart=/data/kayu_obia/.venv/bin/python -m kayu_obia.cli -v --thread 4 nasional harian
+StandardOutput=append:/data/kayu_obia/log/harian-unit.log
+StandardError=append:/data/kayu_obia/log/harian-unit.log

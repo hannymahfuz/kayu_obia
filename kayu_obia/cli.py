@@ -55,7 +55,7 @@ def main(argv=None) -> int:
     si.add_argument("--rgb", action="store_true", help="tulis hanya RGB (tanpa NIR)")
 
     na = sub.add_parser("nasional", help="pengolahan nasional per sel 0,5 derajat (lihat kayu_obia/nasional.py)")
-    na.add_argument("aksi", choices=["siapkan", "unduh", "analisis", "gabung", "status"])
+    na.add_argument("aksi", choices=["siapkan", "unduh", "analisis", "gabung", "status", "harian"])
     na.add_argument("--akar", help="folder kerja (bawaan KAYU_AKAR atau /data/kayu_obia)")
     na.add_argument("--sel", help="batasi ke daftar sel, mis. E112.0_S2.0,E113.5_S1.0")
     na.add_argument("--maks", type=int, help="unduh: maksimum pekerjaan (sel, periode)")
@@ -85,6 +85,11 @@ def main(argv=None) -> int:
             from kayu_obia import analisis_nasional as an
 
             hasil = {"sel": an.jalankan_analisis(akar, terus=not a.sekali, hanya=hanya, min_vram_gb=a.min_vram_gb)}
+        elif a.aksi == "harian":
+            from kayu_obia import harian
+
+            r = harian.jalankan_harian(akar)
+            hasil = {k: v for k, v in r.items() if k != "diproses"} | {"sel_diproses": len(r.get("diproses", []))}
         elif a.aksi == "gabung":
             from kayu_obia import analisis_nasional as an
 

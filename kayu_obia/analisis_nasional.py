@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+import shapely
 import torch
 from pyproj import Transformer
 from rasterio.enums import Resampling
@@ -81,7 +82,9 @@ def _baca(ds, jendela=None, out_shape=None) -> torch.Tensor:
 
 
 def analisis_sel(sid: str, akar: Path = nasional.AKAR, aturan="sentinel2", perangkat: torch.device | None = None,
-                 ukuran_tile: int = 2048, tumpang: int = 256) -> dict:
+                 ukuran_tile: int = 2048, tumpang: int = 256, tanggal: str | None = None,
+                 sumber: str | None = None) -> dict:
+    """tanggal/sumber: tanggal deteksi dan adegan sumber untuk riwayat kejadian (bawaan: hari ini, komposit awal)."""
     t0 = time.perf_counter()
     dev = perangkat or torch.device("cpu")
     at = modul_aturan.muat_aturan(aturan)
@@ -175,6 +178,9 @@ def analisis_sel(sid: str, akar: Path = nasional.AKAR, aturan="sentinel2", peran
             fc = modul_poligon.ke_geojson(pol, crs, at.get("label_keluaran"))
     with pw.tahap("atribut"):
         gdf = beri_atribut(fc, sel, akar)
+        tanggal = tanggal or time.strftime("%Y-%m-%d", time.gmtime())
+        gdf, kejadian = perbarui_riwayat(nasional.Status(akar / "status.sqlite"), sid, gdf, tanggal,
+                                         sumber or f"komposit_{nasional.PERIODE_KINI}")
     keluar = akar / "hasil" / "sel"
     keluar.mkdir(parents=True, exist_ok=True)
     tmp = keluar / f"{sid}.tmp.gpkg"
@@ -190,10 +196,71 @@ def analisis_sel(sid: str, akar: Path = nasional.AKAR, aturan="sentinel2", peran
         "jumlah_dalam_pbph": int(gdf["dalam_pbph"].sum()) if len(gdf) else 0,
         "luas_bukaan_baru_ha": round(px_baru * 100 / 1e4, 2), "frak_valid_sel": round(px_valid / max(1, milik_sel.sum()), 4),
         "tile_dianalisis": n_tile, "tile_tanpa_bukaan": n_lewat, "perangkat": str(dev),
+        "kejadian": kejadian,
         "waktu_detik": pw.ringkas(), "total_detik": round(time.perf_counter() - t0, 1),
     }
     (keluar / f"{sid}.json").write_text(json.dumps(ring, indent=2, ensure_ascii=False), encoding="utf-8")
     return ring
+
+
+def perbarui_riwayat(st: nasional.Status, sid: str, gdf, tanggal: str, sumber: str):
+    """Riwayat kejadian per kandidat (pola EWS): kandidat yang beririsan kandidat aktif sebelumnya -> BERLANJUT,
+    selain itu BARU; kandidat aktif yang tidak muncul lagi -> HILANG. Baris lama tidak dihapus; tiap transisi
+    dicatat di riwayat_log. Menambah kolom kid, status_kejadian, tgl_terdeteksi, adegan_sumber ke gdf."""
+    from kayu_obia.harian import pasang_skema
+
+    pasang_skema(st)
+    aktif = st.baris("select kid, wkt, tgl_terdeteksi, adegan_sumber from riwayat where sel=? and "
+                     "status in ('BARU','BERLANJUT')", (sid,))
+    g_aktif = [shapely.from_wkt(r["wkt"]) for r in aktif]
+    pohon = shapely.STRtree(g_aktif) if g_aktif else None
+    kena: set[int] = set()
+    kid, status, tgl, src = [], [], [], []
+    per_prov: dict[str, int] = {}
+    for i, row in enumerate(gdf.itertuples()):
+        hit = [] if pohon is None else [int(j) for j in pohon.query(row.geometry, predicate="intersects")]
+        if hit:
+            for j in hit:
+                if j not in kena:
+                    kena.add(j)
+                    st.ubah("update riwayat set status='BERLANJUT', tgl_terakhir=?, skor=? where kid=?",
+                            (tanggal, float(row.skor), aktif[j]["kid"]))
+                    st.ubah("insert into riwayat_log values (?,?,?,?)", (aktif[j]["kid"], tanggal, "BERLANJUT", sumber))
+            a = aktif[hit[0]]
+            kid.append(a["kid"])
+            status.append("BERLANJUT")
+            tgl.append(a["tgl_terdeteksi"])
+            src.append(a["adegan_sumber"])
+        else:
+            cur = st.db.execute(
+                "insert into riwayat(sel, status, tgl_terdeteksi, tgl_terakhir, adegan_sumber, skor, luas_m2, lon, lat,"
+                " fungsi_kawasan, pbph, kabupaten, provinsi, wkt) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, "BARU", tanggal, tanggal, sumber, float(row.skor), float(row.luas_m2), float(row.lon),
+                 float(row.lat), row.fungsi_kawasan, row.pbph if isinstance(row.pbph, str) else None,
+                 row.kabupaten if isinstance(row.kabupaten, str) else None,
+                 row.provinsi if isinstance(row.provinsi, str) else None, row.geometry.wkt))
+            k = cur.lastrowid
+            st.ubah("insert into riwayat_log values (?,?,?,?)", (k, tanggal, "BARU", sumber))
+            kid.append(k)
+            status.append("BARU")
+            tgl.append(tanggal)
+            src.append(sumber)
+            p = row.provinsi if isinstance(row.provinsi, str) else "?"
+            per_prov[p] = per_prov.get(p, 0) + 1
+    hilang = 0
+    for j, a in enumerate(aktif):
+        if j not in kena:
+            hilang += 1
+            st.ubah("update riwayat set status='HILANG', tgl_hilang=? where kid=?", (tanggal, a["kid"]))
+            st.ubah("insert into riwayat_log values (?,?,?,?)", (a["kid"], tanggal, "HILANG", sumber))
+    gdf = gdf.copy()
+    gdf["kid"] = kid
+    gdf["status_kejadian"] = status
+    gdf["tgl_terdeteksi"] = tgl
+    gdf["adegan_sumber"] = src
+    ringkas = {"BARU": status.count("BARU"), "BERLANJUT": status.count("BERLANJUT"), "HILANG": hilang,
+               "BARU_per_provinsi": per_prov}
+    return gdf, ringkas
 
 
 def beri_atribut(fc: dict, sel: nasional.Sel, akar: Path):
@@ -277,6 +344,13 @@ def gabung(akar: Path = nasional.AKAR, nama: str = "kandidat_2026.gpkg") -> dict
     semua.to_file(tmp, layer="kandidat", driver="GPKG")
     geom = [nasional.sel_dari_id(s).poligon for s in sel_df["sel"]]
     gpd.GeoDataFrame(sel_df, geometry=geom, crs=4326).to_file(tmp, layer="ringkasan_sel", driver="GPKG")
+    try:
+        rw = pd.DataFrame([dict(r) for r in st.baris("select * from riwayat")])
+    except Exception:  # noqa: BLE001 - tabel riwayat belum ada
+        rw = pd.DataFrame()
+    if len(rw):
+        g_rw = shapely.from_wkt(rw.pop("wkt").to_numpy())
+        gpd.GeoDataFrame(rw, geometry=g_rw, crs=4326).to_file(tmp, layer="riwayat", driver="GPKG")
     if len(semua):
         prov = semua.groupby(semua["provinsi"].fillna("?")).agg(
             jumlah_kandidat=("id", "size"), dalam_kawasan=("dalam_kawasan_hutan", "sum"),
@@ -324,14 +398,17 @@ def jalankan_analisis(akar: Path = nasional.AKAR, terus: bool = True, jeda: int 
         sid = siap[0]
         dev = pilih_perangkat_aman(min_vram_gb)
         st.tandai_analisis(sid, "proses", perangkat=str(dev))
+        from kayu_obia.harian import kunci
+
         try:
-            try:
-                r = analisis_sel(sid, akar, perangkat=dev)
-            except torch.cuda.OutOfMemoryError:
-                log.warning("analisis %s: VRAM habis, ulang di cpu", sid)
-                torch.cuda.empty_cache()
-                dev = torch.device("cpu")
-                r = analisis_sel(sid, akar, perangkat=dev)
+            with kunci(akar, f"sel-{sid}"):  # tidak bertumpuk dengan pembaruan harian sel yang sama
+                try:
+                    r = analisis_sel(sid, akar, perangkat=dev)
+                except torch.cuda.OutOfMemoryError:
+                    log.warning("analisis %s: VRAM habis, ulang di cpu", sid)
+                    torch.cuda.empty_cache()
+                    dev = torch.device("cpu")
+                    r = analisis_sel(sid, akar, perangkat=dev)
             st.tandai_analisis(sid, "selesai", n_kandidat=r["jumlah_kandidat"], detik=r["total_detik"], pesan=None,
                                perangkat=str(dev))
             log.info("analisis %s: %d kandidat (%s, %.0f dtk)", sid, r["jumlah_kandidat"], dev, r["total_detik"])

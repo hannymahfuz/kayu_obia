@@ -9,6 +9,9 @@
 #   bash kayu.sh gabung            bangun ulang hasil/kandidat_2026.gpkg dari hasil per sel
 #   bash kayu.sh log [unduh|analisis]
 #   bash kayu.sh ulang-gagal       kembalikan semua yang gagal ke antrean (percobaan direset)
+#   bash kayu.sh pasang-harian     pasang + aktifkan kayu-harian.timer (02:00 WIB tiap hari)
+#   bash kayu.sh harian-sekarang   paksa jalan pembaruan harian sekarang (systemctl --user start kayu-harian)
+#   bash kayu.sh henti-harian      nonaktifkan timer harian
 set -u
 AKAR=${KAYU_AKAR:-/data/kayu_obia}
 PY="$AKAR/.venv/bin/python -m kayu_obia.cli -v --thread 8"
@@ -39,9 +42,10 @@ case "${1:-status}" in
   mulai-analisis)
     pastikan_slice
     rm -f "$AKAR/BERHENTI_ANALISIS"
+    # 4 thread: epoch training ~3% lebih lambat saat analisis 8 thread ikut jalan
     # Tanpa KAYU_PERANGKAT: perangkat dipilih per sel (cuda hanya bila proses training tidak ada dan VRAM bebas >= 16 GB)
     systemd-run --user --unit kayu-analisis "${UMUM[@]}" -p MemoryMax=5G -p Restart=on-failure -p RestartSec=300 \
-      bash -c "exec $PY nasional analisis >> $AKAR/log/analisis.log 2>&1"
+      -E KAYU_THREAD=4 -E OMP_NUM_THREADS=4       bash -c "exec ${PY/--thread 8/--thread 4} nasional analisis >> $AKAR/log/analisis.log 2>&1"
     ;;
   henti-analisis)
     touch "$AKAR/BERHENTI_ANALISIS"
@@ -59,12 +63,26 @@ print("analisis", db.execute("update analisis set status='antre', percobaan=0 wh
 db.commit()
 P
     ;;
+  pasang-harian)
+    pastikan_slice
+    cp "$AKAR/kode/skrip/systemd/kayu-harian.service" "$AKAR/kode/skrip/systemd/kayu-harian.timer" ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now kayu-harian.timer
+    systemctl --user list-timers kayu-harian.timer --no-pager
+    ;;
+  harian-sekarang)
+    systemctl --user start --no-block kayu-harian.service
+    ;;
+  henti-harian)
+    systemctl --user disable --now kayu-harian.timer
+    systemctl --user stop kayu-harian.service
+    ;;
   log)
     tail -n 40 -f "$AKAR/log/${2:-unduh}.log"
     ;;
   status)
     KAYU_PERANGKAT=cpu "$AKAR/.venv/bin/python" -m kayu_obia.cli nasional status
-    for u in kayu-unduh kayu-analisis; do
+    for u in kayu-unduh kayu-analisis kayu-harian kayu-harian.timer; do
       printf '%-14s %s  mem=%s\n' "$u" "$(systemctl --user is-active $u)" \
         "$(systemctl --user show $u -p MemoryCurrent --value 2>/dev/null)"
     done
