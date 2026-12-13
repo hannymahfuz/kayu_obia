@@ -1,0 +1,757 @@
+"""Pengolahan nasional Sentinel-2 per sel 0,5 derajat: grid, prioritas kawasan hutan, status SQLite, unduh+komposit.
+
+Alur per (sel, periode), hemat RAM:
+1. STAC Earth Search: semua adegan L2A yang beririsan sel (awan adegan < maks_awan).
+2. SCL dibaca dari overview COG (~160 m) -> masker jernih kasar per adegan (murah, beberapa KB).
+3. Pilih adegan secara rakus: tiap langkah ambil adegan yang paling banyak menambah piksel yang belum punya
+   `target_obs` pengamatan jernih; berhenti bila tambahannya kecil atau `maks_adegan` tercapai.
+4. Unduh: per (adegan, band) satu handle COG + WarpedVRT ke grid UTM 10 m sel; hanya jendela 1024x1024 yang
+   jernih menurut masker kasar yang dibaca; hasil ditulis ke memmap renggang di disk (bukan RAM).
+5. Komposit median per strip 256 baris (torch.nanmedian) + masker SCL dengan pelebaran awan -> COG int16
+   (reflektansi x 10000, nodata -32768) dan COG n_valid (uint8). Memmap mentah dihapus setelah komposit jadi.
+
+Penjaga memori: bila MemAvailable sistem < `min_tersedia_gb`, proses berhenti sementara sampai pulih.
+"""
+
+import os
+
+os.environ.setdefault("GDAL_CACHEMAX", "512")  # MB; bawaan GDAL 5% RAM fisik (~6 GB) melampaui batas cgroup
+os.environ.setdefault("VSI_CACHE_SIZE", str(16 * 1024 * 1024))
+os.environ.setdefault("GDAL_HTTP_MAX_RETRY", "5")
+os.environ.setdefault("GDAL_HTTP_RETRY_DELAY", "3")
+
+import gzip  # noqa: E402
+import json  # noqa: E402
+import logging  # noqa: E402
+import math  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import sqlite3  # noqa: E402
+import time  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+from datetime import date, datetime, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
+import rasterio  # noqa: E402
+import shapely  # noqa: E402
+import torch  # noqa: E402
+from affine import Affine  # noqa: E402
+from rasterio.enums import Resampling  # noqa: E402
+from rasterio.vrt import WarpedVRT  # noqa: E402
+from rasterio.windows import Window  # noqa: E402
+from shapely.geometry import box  # noqa: E402
+
+from kayu_obia import sentinel2 as s2  # noqa: E402
+
+log = logging.getLogger("kayu_obia.nasional")
+for _nama in ("rasterio", "pyogrio", "urllib3"):
+    logging.getLogger(_nama).setLevel(logging.WARNING)
+
+AKAR = Path(os.environ.get("KAYU_AKAR", "/data/kayu_obia"))
+UKURAN_SEL = 0.5
+BATAS_INDONESIA = (94.5, -11.5, 141.5, 6.5)
+PERIODE = {
+    "2025": (date(2025, 5, 1), date(2025, 11, 30)),  # acuan
+    "2026": (date(2026, 5, 1), date(2026, 11, 30)),  # kini
+}
+PERIODE_ACUAN, PERIODE_KINI = "2025", "2026"
+URUT_WILAYAH = ["kalimantan", "sumatra", "papua", "sulawesi", "lain"]
+SCL_AWAN = (3, 8, 9, 10)
+NODATA = -32768
+
+CFG_BAWAAN = {
+    "maks_awan_adegan": 80,
+    "target_obs": 4,  # pengamatan jernih per piksel yang dikejar pemilihan adegan
+    "maks_adegan": 16,
+    "min_tambah": 0.005,  # berhenti bila adegan berikutnya menambah < 0,5% piksel sel
+    "faktor_kasar": 16,  # 10 m x 16 = 160 m untuk masker SCL kasar
+    "overview_scl": 2,  # overview ke-3 SCL 20 m = 160 m
+    "blok": 1024,
+    "strip": 256,
+    "scl_valid": [4, 5, 6, 11],
+    "pelebaran_awan_m": 60,
+    "paralel": 6,  # permintaan baca simultan ke S3
+    "min_tersedia_gb": 20,
+    "lanjut_tersedia_gb": 24,
+    "overview_cog": "NONE",
+    "maks_percobaan": 3,
+}
+
+
+def sekarang() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------- penjaga memori
+
+
+def memori_tersedia_gb() -> float:
+    try:
+        for baris in Path("/proc/meminfo").read_text().splitlines():
+            if baris.startswith("MemAvailable:"):
+                return int(baris.split()[1]) / 1024**2
+    except OSError:
+        pass
+    return float("inf")
+
+
+def tunggu_memori(min_gb: float, lanjut_gb: float, cek=memori_tersedia_gb, tidur=time.sleep) -> float:
+    """Tahan proses selama MemAvailable < min_gb, lanjut setelah >= lanjut_gb. Kembalikan detik menunggu."""
+    t0 = time.monotonic()
+    m = cek()
+    if m >= min_gb:
+        return 0.0
+    log.warning("MemAvailable %.1f GB < %.0f GB: jeda sampai >= %.0f GB", m, min_gb, lanjut_gb)
+    while m < lanjut_gb:
+        tidur(30)
+        m = cek()
+    dt = time.monotonic() - t0
+    log.warning("memori pulih (%.1f GB) setelah %.0f dtk", m, dt)
+    return dt
+
+
+def byte_jaringan() -> int:
+    """Total byte diterima semua antarmuka non-lo (perkiraan volume unduhan; seluruh sistem)."""
+    total = 0
+    try:
+        for baris in Path("/proc/net/dev").read_text().splitlines()[2:]:
+            nama, _, data = baris.partition(":")
+            if nama.strip() != "lo":
+                total += int(data.split()[0])
+    except OSError:
+        pass
+    return total
+
+
+# ---------------------------------------------------------------- grid sel
+
+
+@dataclass(frozen=True)
+class Sel:
+    lon0: float
+    lat0: float
+
+    @property
+    def id(self) -> str:
+        return id_sel(self.lon0, self.lat0)
+
+    @property
+    def poligon(self) -> shapely.Geometry:
+        return box(self.lon0, self.lat0, self.lon0 + UKURAN_SEL, self.lat0 + UKURAN_SEL)
+
+
+def id_sel(lon0: float, lat0: float) -> str:
+    return f"E{lon0:05.1f}_{'S' if lat0 < 0 else 'N'}{abs(lat0):04.1f}"
+
+
+def sel_dari_id(s: str) -> Sel:
+    lon, lat = s.split("_")
+    v = float(lat[1:])
+    return Sel(float(lon[1:]), -v if lat[0] == "S" else v)
+
+
+def daftar_sel(batas=BATAS_INDONESIA) -> list[Sel]:
+    x0, y0, x1, y1 = batas
+    nx, ny = round((x1 - x0) / UKURAN_SEL), round((y1 - y0) / UKURAN_SEL)
+    return [Sel(round(x0 + i * UKURAN_SEL, 2), round(y0 + j * UKURAN_SEL, 2)) for j in range(ny) for i in range(nx)]
+
+
+def grid_sel(sel: Sel, resolusi: float = 10.0) -> s2.Grid:
+    return s2.buat_grid(sel.poligon, resolusi)
+
+
+def grid_kasar(grid: s2.Grid, faktor: int) -> s2.Grid:
+    t = grid.transform
+    return s2.Grid(grid.crs, Affine(t.a * faktor, 0, t.c, 0, t.e * faktor, t.f),
+                   math.ceil(grid.width / faktor), math.ceil(grid.height / faktor), grid.aoi_wgs)
+
+
+def luas_km2(geom_wgs: shapely.Geometry) -> float:
+    """Luas perkiraan (km2) geometri lon/lat kecil (skala cos lintang di pusat)."""
+    if geom_wgs.is_empty:
+        return 0.0
+    lat = geom_wgs.centroid.y
+    return geom_wgs.area * 111.32**2 * math.cos(math.radians(lat))
+
+
+# ---------------------------------------------------------------- kawasan hutan & wilayah
+
+
+def nama_fungsi(kode: int | None) -> str:
+    if kode is None:
+        return "APL/non-kawasan"
+    kode = int(kode)
+    if kode == 100100:
+        return "HL"
+    if 100200 <= kode < 100300:
+        return "KSA/KPA"
+    return {100300: "HP", 100400: "HPT", 100500: "HPK", 100700: "APL"}.get(kode, str(kode))
+
+
+def kelompok_fungsi(kode: int) -> str:
+    n = nama_fungsi(kode)
+    return {"HP": "produksi", "HPT": "produksi", "HPK": "produksi", "HL": "lindung", "KSA/KPA": "konservasi"}.get(
+        n, "lain")
+
+
+SUMATRA = {"aceh", "sumatera utara", "sumatera barat", "riau", "jambi", "sumatera selatan", "bengkulu", "lampung",
+           "kepulauan bangka belitung", "bangka belitung", "kepulauan riau"}
+
+
+def wilayah_provinsi(nama: str | None) -> str:
+    n = (nama or "").strip().lower()
+    if "kalimantan" in n:
+        return "kalimantan"
+    if n in SUMATRA or "sumatera" in n:
+        return "sumatra"
+    if "papua" in n:
+        return "papua"
+    if "sulawesi" in n or "gorontalo" in n:
+        return "sulawesi"
+    return "lain"
+
+
+def perbaiki_geom(g: shapely.Geometry) -> shapely.Geometry:
+    """Geometri (multi)poligon valid: buffer(0), atau make_valid bila buffer menghilangkan luas."""
+    try:
+        b = g.buffer(0)
+        if b.is_valid and not b.is_empty and b.area >= 0.9 * abs(g.area):
+            return b
+    except shapely.errors.GEOSException:
+        pass
+    try:
+        v = shapely.make_valid(g)
+    except shapely.errors.GEOSException:
+        return g.buffer(0)
+    if v.geom_type == "GeometryCollection":
+        v = shapely.union_all([x for x in v.geoms if x.geom_type in ("Polygon", "MultiPolygon")])
+    return v
+
+
+def baca_ndjson(path: Path) -> tuple[list, list[dict]]:
+    buka = gzip.open if str(path).endswith(".gz") else open
+    geoms, props = [], []
+    with buka(path, "rt", encoding="utf-8") as f:
+        for baris in f:
+            baris = baris.strip()
+            if not baris:
+                continue
+            ft = json.loads(baris)
+            g = shapely.geometry.shape(ft["geometry"])
+            if not g.is_valid:  # pembulatan koordinat 5 desimal bisa membuat simpul bersinggungan
+                g = perbaiki_geom(g)
+            if g.is_empty:
+                continue
+            geoms.append(g)
+            props.append(ft["properties"])
+    return geoms, props
+
+
+# ---------------------------------------------------------------- status SQLite
+
+
+SKEMA = """
+create table if not exists sel(
+  sel text primary key, lon0 real, lat0 real, wilayah text, provinsi text, urut integer,
+  luas_kh_km2 real, luas_produksi_km2 real, luas_lindung_km2 real, luas_konservasi_km2 real,
+  luas_pbph_km2 real, epsg text);
+create table if not exists unduh(
+  sel text, periode text, status text, percobaan integer default 0, pesan text,
+  n_adegan_ditemukan integer, n_adegan_dipakai integer, adegan text, mb_jaringan real, mb_simpan real,
+  detik real, detik_tunggu_memori real, frak_valid real, mulai text, diperbarui text,
+  primary key(sel, periode));
+create table if not exists analisis(
+  sel text primary key, status text, percobaan integer default 0, pesan text, n_kandidat integer,
+  perangkat text, detik real, diperbarui text);
+"""
+
+
+class Status:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, timeout=120, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("pragma journal_mode=wal")
+        self.db.executescript(SKEMA)
+
+    def ubah(self, sql: str, arg=()) -> None:
+        for i in range(10):
+            try:
+                self.db.execute(sql, arg)
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or i == 9:
+                    raise
+                time.sleep(2)
+
+    def baris(self, sql: str, arg=()) -> list[sqlite3.Row]:
+        return self.db.execute(sql, arg).fetchall()
+
+    def reset_macet(self) -> None:
+        """Pekerjaan yang terputus (proses mati) kembali ke antrean."""
+        self.ubah("update unduh set status='antre' where status='unduh'")
+        self.ubah("update analisis set status='antre' where status='proses'")
+
+    def ambil_unduh(self, hanya: list[str] | None = None, maks_percobaan: int = 3):
+        filt = ""
+        arg: list = [maks_percobaan]
+        if hanya:
+            filt = f" and u.sel in ({','.join('?' * len(hanya))})"
+            arg += hanya
+        r = self.baris(
+            "select u.sel, u.periode from unduh u join sel s using(sel) where (u.status='antre' or "
+            "(u.status='gagal' and u.percobaan < ?))" + filt +
+            " order by (u.status='gagal'), s.urut, u.periode limit 1", arg)
+        if not r:
+            return None
+        self.ubah("update unduh set status='unduh', mulai=?, diperbarui=? where sel=? and periode=?",
+                  (sekarang(), sekarang(), r[0]["sel"], r[0]["periode"]))
+        return r[0]["sel"], r[0]["periode"]
+
+    def tandai_unduh(self, sel: str, periode: str, status: str, **kolom) -> None:
+        kolom["status"] = status
+        kolom["diperbarui"] = sekarang()
+        set_ = ", ".join(f"{k}=?" for k in kolom)
+        tambah = ", percobaan=percobaan+1" if status in ("selesai", "gagal") else ""
+        self.ubah(f"update unduh set {set_}{tambah} where sel=? and periode=?", (*kolom.values(), sel, periode))
+
+    def siap_analisis(self, maks_percobaan: int = 3) -> list[str]:
+        r = self.baris(
+            "select s.sel from sel s join unduh a on a.sel=s.sel and a.periode=? and a.status='selesai' "
+            "join unduh k on k.sel=s.sel and k.periode=? and k.status='selesai' "
+            "left join analisis n on n.sel=s.sel "
+            "where n.sel is null or n.status='antre' or (n.status='gagal' and n.percobaan < ?) "
+            "order by (n.status='gagal'), s.urut", (PERIODE_ACUAN, PERIODE_KINI, maks_percobaan))
+        return [x["sel"] for x in r]
+
+    def tandai_analisis(self, sel: str, status: str, **kolom) -> None:
+        self.ubah("insert or ignore into analisis(sel, status, percobaan) values (?, 'antre', 0)", (sel,))
+        kolom["status"] = status
+        kolom["diperbarui"] = sekarang()
+        set_ = ", ".join(f"{k}=?" for k in kolom)
+        tambah = ", percobaan=percobaan+1" if status in ("selesai", "gagal") else ""
+        self.ubah(f"update analisis set {set_}{tambah} where sel=?", (*kolom.values(), sel))
+
+    def unduh_tersisa(self, maks_percobaan: int = 3) -> int:
+        return self.baris("select count(*) n from unduh where status in ('antre','unduh') or "
+                          "(status='gagal' and percobaan < ?)", (maks_percobaan,))[0]["n"]
+
+
+# ---------------------------------------------------------------- siapkan grid + prioritas
+
+
+def siapkan(akar: Path = AKAR, min_luas_km2: float = 0.5) -> dict:
+    """Bangun daftar sel, irisan kawasan hutan per kelompok fungsi, urutan prioritas, dan vektor.gpkg."""
+    import geopandas as gpd
+
+    data = akar / "data"
+    kh_g, kh_p = baca_ndjson(data / "kh.ndjson.gz")
+    pb_g, pb_p = baca_ndjson(data / "pbph.ndjson.gz")
+    kb_g, kb_p = baca_ndjson(data / "kab.ndjson.gz")
+    log.info("kawasan %d, pbph %d, kab %d", len(kh_g), len(pb_g), len(kb_g))
+    vg = data / "vektor.gpkg"
+    if not vg.exists():
+        tmp = vg.with_suffix(".tmp.gpkg")
+        tmp.unlink(missing_ok=True)
+        kh_df = gpd.GeoDataFrame(kh_p, geometry=kh_g, crs=4326)
+        kh_df["nama_fungsi"] = [nama_fungsi(k) for k in kh_df["fungsi"]]
+        kh_df.to_file(tmp, layer="kawasan_hutan", driver="GPKG")
+        gpd.GeoDataFrame(pb_p, geometry=pb_g, crs=4326).to_file(tmp, layer="pbph", driver="GPKG")
+        gpd.GeoDataFrame(kb_p, geometry=kb_g, crs=4326).to_file(tmp, layer="kabupaten", driver="GPKG")
+        tmp.rename(vg)
+
+    semua = daftar_sel()
+    kotak = np.array([s.poligon for s in semua], dtype=object)
+    kh_arr = np.array(kh_g, dtype=object)
+    kel = np.array([kelompok_fungsi(p["fungsi"]) for p in kh_p])
+    prov = np.array([p.get("provinsi") or "" for p in kh_p])
+    luas = {k: np.zeros(len(semua)) for k in ("kh", "produksi", "lindung", "konservasi", "pbph")}
+    prov_luas: list[dict] = [{} for _ in semua]
+    i_sel, i_kh = shapely.STRtree(kh_arr).query(kotak, predicate="intersects")
+    log.info("pasangan sel x kawasan: %d", len(i_sel))
+    for a in range(0, len(i_sel), 2000):
+        s_, k_ = i_sel[a:a + 2000], i_kh[a:a + 2000]
+        irisan = shapely.intersection(kotak[s_], kh_arr[k_])
+        for s, k, g in zip(s_.tolist(), k_.tolist(), irisan, strict=True):
+            lu = luas_km2(g)
+            luas["kh"][s] += lu
+            if kel[k] in luas:
+                luas[kel[k]][s] += lu
+            prov_luas[s][prov[k]] = prov_luas[s].get(prov[k], 0.0) + lu
+    pb_arr = np.array(pb_g, dtype=object)
+    i_sel, i_pb = shapely.STRtree(pb_arr).query(kotak, predicate="intersects")
+    for s, k in zip(i_sel.tolist(), i_pb.tolist(), strict=True):
+        luas["pbph"][s] += luas_km2(shapely.intersection(kotak[s], pb_arr[k]))
+    kb_arr = np.array(kb_g, dtype=object)
+    i_sel, i_kb = shapely.STRtree(kb_arr).query(kotak, predicate="intersects")
+    prov_admin: list[dict] = [{} for _ in semua]
+    for s, k in zip(i_sel.tolist(), i_kb.tolist(), strict=True):
+        p = kb_p[k].get("provinsi") or ""
+        prov_admin[s][p] = prov_admin[s].get(p, 0.0) + luas_km2(shapely.intersection(kotak[s], kb_arr[k]))
+
+    st = Status(akar / "status.sqlite")
+    baris = []
+    for i, s in enumerate(semua):
+        darat = sum(prov_admin[i].values())
+        if luas["kh"][i] <= 0 and darat <= 0:
+            continue  # laut / di luar Indonesia: tidak dicatat
+        sumber = prov_luas[i] if luas["kh"][i] > 0 else prov_admin[i]
+        provinsi = max(sumber, key=sumber.get) if sumber else ""
+        baris.append((s, provinsi, wilayah_provinsi(provinsi), {k: float(v[i]) for k, v in luas.items()}))
+    # urutan: wilayah, lalu luas hutan produksi + PBPH, lalu luas kawasan
+    baris.sort(key=lambda b: (URUT_WILAYAH.index(b[2]), -(b[3]["produksi"] + b[3]["pbph"]), -b[3]["kh"]))
+    n_antre = n_lewat = 0
+    for urut, (s, provinsi, wil, lu) in enumerate(baris):
+        epsg = grid_sel(s).crs
+        st.ubah(
+            "insert into sel values (?,?,?,?,?,?,?,?,?,?,?,?) on conflict(sel) do update set wilayah=excluded.wilayah,"
+            " provinsi=excluded.provinsi, urut=excluded.urut, luas_kh_km2=excluded.luas_kh_km2, "
+            "luas_produksi_km2=excluded.luas_produksi_km2, luas_lindung_km2=excluded.luas_lindung_km2, "
+            "luas_konservasi_km2=excluded.luas_konservasi_km2, luas_pbph_km2=excluded.luas_pbph_km2",
+            (s.id, s.lon0, s.lat0, wil, provinsi, urut, lu["kh"], lu["produksi"], lu["lindung"], lu["konservasi"],
+             lu["pbph"], epsg))
+        if lu["kh"] >= min_luas_km2:
+            status, pesan = "antre", None
+            n_antre += 1
+        else:
+            status = "dilewati"
+            pesan = ("tidak beririsan kawasan hutan (KWSHUTAN_AR_250K_062026 fungsi HL/KSA-KPA/HP/HPT/HPK)"
+                     if lu["kh"] <= 0 else f"irisan kawasan hutan hanya {lu['kh']:.2f} km2 (< {min_luas_km2})")
+            n_lewat += 1
+        for p in PERIODE:
+            st.ubah("insert or ignore into unduh(sel, periode, status, pesan, diperbarui) values (?,?,?,?,?)",
+                    (s.id, p, status, pesan, sekarang()))
+    ring = {"sel_darat_atau_kawasan": len(baris), "antre": n_antre, "dilewati": n_lewat}
+    for w in URUT_WILAYAH:
+        ring[f"antre_{w}"] = sum(1 for b in baris if b[2] == w and b[3]["kh"] >= min_luas_km2)
+    log.info("siapkan: %s", ring)
+    return ring
+
+
+# ---------------------------------------------------------------- pemilihan adegan
+
+
+def pilih_rakus(jernih: list[np.ndarray], target: int, maks: int, min_tambah: float) -> list[int]:
+    """Indeks adegan terpilih: tiap langkah adegan dengan tambahan piksel 'masih butuh' terbanyak."""
+    if not jernih:
+        return []
+    butuh = np.full(jernih[0].shape, target, np.int16)
+    n_px = butuh.size
+    sisa = set(range(len(jernih)))
+    pilih: list[int] = []
+    while sisa and len(pilih) < maks:
+        perlu = butuh > 0
+        tambah = {i: int((jernih[i] & perlu).sum()) for i in sisa}
+        terbaik = max(tambah, key=lambda i: (tambah[i], -i))
+        if tambah[terbaik] < max(1, min_tambah * n_px):
+            break
+        pilih.append(terbaik)
+        sisa.discard(terbaik)
+        butuh[jernih[terbaik]] -= 1
+    return pilih
+
+
+def jendela_jernih(jernih_kasar: np.ndarray, faktor: int, blok: int, tinggi: int, lebar: int) -> list[Window]:
+    """Jendela blok (grid penuh) yang memuat piksel jernih menurut masker kasar (dilebarkan 1 piksel kasar)."""
+    from scipy import ndimage
+
+    lebar_m = ndimage.binary_dilation(jernih_kasar, iterations=1)
+    k = blok // faktor
+    hasil = []
+    for r0 in range(0, tinggi, blok):
+        for c0 in range(0, lebar, blok):
+            sub = lebar_m[r0 // faktor: r0 // faktor + k, c0 // faktor: c0 // faktor + k]
+            if sub.any():
+                hasil.append(Window(c0, r0, min(blok, lebar - c0), min(blok, tinggi - r0)))
+    return hasil
+
+
+# ---------------------------------------------------------------- baca COG
+
+
+def _buka_ulang(fungsi, ulang: int = 4, jeda: float = 4.0):
+    for i in range(ulang + 1):
+        try:
+            return fungsi()
+        except rasterio.errors.RasterioIOError as e:
+            if i == ulang:
+                raise
+            log.warning("baca gagal (%s); ulangi %d dalam %.0f dtk", str(e)[:100], i + 1, jeda * 2**i)
+            time.sleep(jeda * 2**i)
+    raise RuntimeError("tidak tercapai")
+
+
+def scl_kasar(item, kasar: s2.Grid, overview: int) -> np.ndarray | None:
+    url = s2.href_aman(item.assets["scl"].href)
+
+    def baca():
+        tingkat = [lv for lv in range(overview, -1, -1)] + [None]
+        for i, lv in enumerate(tingkat):
+            try:
+                buka = rasterio.open(url) if lv is None else rasterio.open(url, overview_level=lv)
+                break
+            except rasterio.errors.RasterioIOError:
+                if i == len(tingkat) - 1:
+                    raise
+        with buka as src, WarpedVRT(src, crs=kasar.crs, transform=kasar.transform, width=kasar.width,
+                                    height=kasar.height, resampling=Resampling.nearest, src_nodata=0,
+                                    nodata=0) as vrt:
+            return vrt.read(1)
+
+    try:
+        return _buka_ulang(baca).astype(np.uint8)
+    except rasterio.errors.RasterioIOError as e:
+        log.warning("SCL kasar %s dilewati: %s", item.id, str(e)[:120])
+        return None
+
+
+def unduh_aset(href: str, grid: s2.Grid, jendela: list[Window], path: Path, dtype, resampling) -> None:
+    """Baca jendela-jendela satu aset COG ke memmap renggang (H, W) di disk."""
+    url = s2.href_aman(href)
+    mm = np.memmap(path, dtype=dtype, mode="w+", shape=(grid.height, grid.width))
+
+    def baca():
+        with rasterio.open(url) as src, WarpedVRT(
+            src, crs=grid.crs, transform=grid.transform, width=grid.width, height=grid.height,
+            resampling=resampling, src_nodata=0, nodata=0,
+        ) as vrt:
+            for w in jendela:
+                r0, c0 = int(w.row_off), int(w.col_off)
+                mm[r0: r0 + int(w.height), c0: c0 + int(w.width)] = vrt.read(1, window=w)
+
+    _buka_ulang(baca)
+    mm.flush()
+    del mm
+
+
+# ---------------------------------------------------------------- komposit
+
+
+def _lebarkan(m: torch.Tensor, r: int) -> torch.Tensor:
+    """Pelebaran biner persegi (T, H, W) dengan max_pool2d."""
+    if r <= 0:
+        return m
+    return torch.nn.functional.max_pool2d(m.float()[:, None], 2 * r + 1, stride=1, padding=r)[:, 0] > 0
+
+
+def komposit_strip(dn: np.ndarray, scl: np.ndarray, skala: np.ndarray, offset: np.ndarray, scl_valid,
+                   pel_px: int, potong: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """dn (T, B, h, W) uint16, scl (T, h, W) uint8 -> (median int16 (B, h', W), n_valid uint8 (h', W)).
+
+    `potong` = (atas, bawah) baris halo yang dibuang setelah pelebaran awan."""
+    s = torch.as_tensor(scl)
+    ok = torch.isin(s, torch.tensor(list(scl_valid), dtype=s.dtype))
+    awan = torch.isin(s, torch.tensor(SCL_AWAN, dtype=s.dtype))
+    ok &= ~_lebarkan(awan, pel_px)
+    d = torch.as_tensor(dn.astype(np.int32))
+    ok &= (d > 0).all(1)
+    a, b = potong
+    hh = ok.shape[1]
+    ok, d = ok[:, a: hh - b], d[:, :, a: hh - b]
+    r = d.float() * torch.as_tensor(skala, dtype=torch.float32)[:, :, None, None] + \
+        torch.as_tensor(offset, dtype=torch.float32)[:, :, None, None]
+    r = torch.where(ok[:, None], r, torch.tensor(float("nan")))
+    med = torch.nanmedian(r, dim=0).values
+    nv = ok.sum(0).to(torch.uint8)
+    keluar = torch.where(torch.isfinite(med), torch.round(med * 10000).clamp(-32767, 32767),
+                         torch.tensor(float(NODATA)))
+    return keluar.to(torch.int16).numpy(), nv.numpy()
+
+
+def _profil_cog(grid: s2.Grid, count: int, dtype: str, nodata) -> dict:
+    return {"driver": "GTiff", "width": grid.width, "height": grid.height, "count": count, "dtype": dtype,
+            "crs": grid.crs, "transform": grid.transform, "nodata": nodata, "tiled": True, "blockxsize": 512,
+            "blockysize": 512, "compress": "deflate", "predictor": 2, "zlevel": 6, "BIGTIFF": "IF_SAFER"}
+
+
+def ke_cog(sumber: Path, tujuan: Path, overview: str = "NONE") -> None:
+    from rasterio.shutil import copy as rcopy
+
+    tmp = tujuan.with_name(tujuan.name + ".tmp")
+    rcopy(sumber, tmp, driver="COG", COMPRESS="DEFLATE", PREDICTOR="2", LEVEL="6", BLOCKSIZE="512",
+          OVERVIEWS=overview, NUM_THREADS="4", BIGTIFF="IF_SAFER")
+    os.replace(tmp, tujuan)
+
+
+def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = None, stac: str = s2.URL_STAC) -> dict:
+    """Unduh + komposit median satu (sel, periode). Kembalikan metadata untuk status."""
+    cfg = {**CFG_BAWAAN, **(cfg or {})}
+    t0 = time.perf_counter()
+    net0 = byte_jaringan()
+    tunggu = 0.0
+    mulai, akhir = PERIODE[periode]
+    grid = grid_sel(sel)
+    f = int(cfg["faktor_kasar"])
+    kasar = grid_kasar(grid, f)
+    items = s2.cari_adegan(sel.poligon, mulai, akhir, float(cfg["maks_awan_adegan"]), stac)
+    if not items:
+        raise RuntimeError("tidak ada adegan L2A")
+    with ThreadPoolExecutor(int(cfg["paralel"])) as ex:
+        scls = list(ex.map(lambda it: scl_kasar(it, kasar, int(cfg["overview_scl"])), items))
+    valid = list(cfg["scl_valid"])
+    calon = [(it, np.isin(s, valid)) for it, s in zip(items, scls, strict=True) if s is not None]
+    idx = pilih_rakus([c[1] for c in calon], int(cfg["target_obs"]), int(cfg["maks_adegan"]),
+                      float(cfg["min_tambah"]))
+    if not idx:
+        raise RuntimeError(f"tidak ada adegan jernih dari {len(items)} adegan")
+    pilih = [calon[i] for i in idx]
+    log.info("%s/%s: %d adegan ditemukan, %d SCL terbaca, %d dipilih", sel.id, periode, len(items), len(calon),
+             len(pilih))
+
+    tmp = akar / "tmp" / f"{sel.id}_{periode}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        tugas = []
+        for j, (it, jk) in enumerate(pilih):
+            jendela = jendela_jernih(jk, f, int(cfg["blok"]), grid.height, grid.width)
+            for k in (*s2.BAND, "scl"):
+                if k == "scl":
+                    rs, dt = Resampling.nearest, np.uint8
+                elif k in s2.BAND_10M:
+                    rs, dt = Resampling.nearest, np.uint16
+                else:
+                    rs, dt = Resampling.bilinear, np.uint16
+                tugas.append((j, k, it.assets[k].href, jendela, tmp / f"{j}_{k}.dat", dt, rs))
+        gagal: set[int] = set()
+
+        def jalankan(t):
+            nonlocal tunggu
+            j, k, href, jendela, path, dt, rs = t
+            if j in gagal:
+                return
+            tunggu += tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+            try:
+                unduh_aset(href, grid, jendela, path, dt, rs)
+            except Exception as e:  # noqa: BLE001 - satu adegan rusak tidak menggagalkan sel
+                log.warning("%s/%s adegan %s band %s gagal: %s", sel.id, periode, pilih[j][0].id, k, str(e)[:150])
+                gagal.add(j)
+
+        t_unduh = time.perf_counter()
+        with ThreadPoolExecutor(int(cfg["paralel"])) as ex:
+            list(ex.map(jalankan, tugas))
+        t_unduh = time.perf_counter() - t_unduh
+        pakai = [j for j in range(len(pilih)) if j not in gagal]
+        if len(pakai) < max(1, len(pilih) // 2):
+            raise RuntimeError(f"{len(gagal)} dari {len(pilih)} adegan gagal dibaca")
+
+        skala = np.array([[s2._skala(pilih[j][0], k)[0] for k in s2.BAND] for j in pakai], np.float32)
+        offset = np.array([[s2._skala(pilih[j][0], k)[1] for k in s2.BAND] for j in pakai], np.float32)
+        H, W = grid.height, grid.width
+        mm = {(j, k): np.memmap(tmp / f"{j}_{k}.dat", dtype=np.uint8 if k == "scl" else np.uint16, mode="r",
+                                shape=(H, W)) for j in pakai for k in (*s2.BAND, "scl")}
+        pel = int(round(float(cfg["pelebaran_awan_m"]) / 10.0))
+        strip = int(cfg["strip"])
+        p_kom = tmp / "komposit.tif"
+        p_nv = tmp / "nvalid.tif"
+        n_ok = 0
+        t_kom = time.perf_counter()
+        with rasterio.open(p_kom, "w", **_profil_cog(grid, len(s2.BAND), "int16", NODATA)) as dst, \
+                rasterio.open(p_nv, "w", **_profil_cog(grid, 1, "uint8", None)) as dnv:
+            for r0 in range(0, H, strip):
+                tunggu += tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+                r1 = min(H, r0 + strip)
+                h0, h1 = max(0, r0 - pel), min(H, r1 + pel)
+                dn = np.stack([np.stack([mm[(j, k)][h0:h1] for k in s2.BAND]) for j in pakai])
+                scl = np.stack([mm[(j, "scl")][h0:h1] for j in pakai])
+                med, nv = komposit_strip(dn, scl, skala, offset, valid, pel, (r0 - h0, h1 - r1))
+                w = Window(0, r0, W, r1 - r0)
+                dst.write(med, window=w)
+                dnv.write(nv[None], window=w)
+                n_ok += int((nv > 0).sum())
+            meta_adegan = [{"id": pilih[j][0].id, "tanggal": pilih[j][0].datetime.date().isoformat(),
+                            "awan_adegan": pilih[j][0].properties.get("eo:cloud_cover")} for j in pakai]
+            tag = {"sel": sel.id, "periode": periode, "rentang": f"{mulai.isoformat()}/{akhir.isoformat()}",
+                   "band": ",".join(s2.BAND), "skala": "reflektansi x 10000", "adegan": json.dumps(meta_adegan)}
+            dst.update_tags(**tag)
+            dnv.update_tags(**{k: v for k, v in tag.items() if k != "band"})
+            for i, b in enumerate(s2.BAND, 1):
+                dst.set_band_description(i, b)
+        del mm
+        t_kom = time.perf_counter() - t_kom
+        keluar = akar / "komposit" / periode
+        keluar.mkdir(parents=True, exist_ok=True)
+        ke_cog(p_kom, keluar / f"{sel.id}.tif", str(cfg["overview_cog"]))
+        ke_cog(p_nv, keluar / f"{sel.id}_nvalid.tif", str(cfg["overview_cog"]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    mb_simpan = ((keluar / f"{sel.id}.tif").stat().st_size + (keluar / f"{sel.id}_nvalid.tif").stat().st_size) / 1e6
+    hasil = {
+        "n_adegan_ditemukan": len(items), "n_adegan_dipakai": len(pakai), "adegan": json.dumps(meta_adegan),
+        "mb_jaringan": round((byte_jaringan() - net0) / 1e6, 1), "mb_simpan": round(mb_simpan, 1),
+        "detik": round(time.perf_counter() - t0, 1), "detik_tunggu_memori": round(tunggu, 1),
+        "frak_valid": round(n_ok / (H * W), 4),
+    }
+    log.info("%s/%s selesai: %s (unduh %.0f dtk, komposit %.0f dtk)", sel.id, periode,
+             {k: v for k, v in hasil.items() if k != "adegan"}, t_unduh, t_kom)
+    return hasil
+
+
+# ---------------------------------------------------------------- pekerja unduh
+
+
+_BERHENTI = False
+
+
+def _sinyal(signum, _frame):
+    global _BERHENTI
+    _BERHENTI = True
+    log.warning("sinyal %d: berhenti setelah pekerjaan ini", signum)
+
+
+def jalankan_unduh(akar: Path = AKAR, hanya: list[str] | None = None, maks: int | None = None,
+                   cfg: dict | None = None) -> int:
+    cfg = {**CFG_BAWAAN, **(cfg or {})}
+    signal.signal(signal.SIGTERM, _sinyal)
+    st = Status(akar / "status.sqlite")
+    st.reset_macet()
+    shutil.rmtree(akar / "tmp", ignore_errors=True)
+    n = 0
+    while not _BERHENTI and (maks is None or n < maks):
+        if (akar / "BERHENTI_UNDUH").exists():
+            log.warning("berkas BERHENTI_UNDUH ada: keluar")
+            break
+        tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+        job = st.ambil_unduh(hanya, int(cfg["maks_percobaan"]))
+        if job is None:
+            log.info("antrean unduh kosong")
+            break
+        sid, periode = job
+        try:
+            info = komposit_sel(sel_dari_id(sid), periode, akar, cfg)
+            st.tandai_unduh(sid, periode, "selesai", pesan=None, **info)
+        except Exception as e:  # noqa: BLE001 - catat, lanjut ke sel lain
+            log.exception("%s/%s gagal", sid, periode)
+            st.tandai_unduh(sid, periode, "gagal", pesan=f"{type(e).__name__}: {str(e)[:300]}")
+        n += 1
+    return n
+
+
+# ---------------------------------------------------------------- ringkasan status
+
+
+def ringkasan_status(akar: Path = AKAR) -> dict:
+    st = Status(akar / "status.sqlite")
+    hasil: dict = {"waktu": sekarang()}
+    hasil["unduh"] = {f"{r['periode']}:{r['status']}": r["n"] for r in st.baris(
+        "select periode, status, count(*) n from unduh group by 1, 2 order by 1, 2")}
+    hasil["analisis"] = {r["status"]: r["n"] for r in st.baris("select status, count(*) n from analisis group by 1")}
+    r = st.baris("select count(*) n, avg(detik) d, avg(mb_jaringan) mb, avg(mb_simpan) ms, sum(mb_simpan) tot "
+                 "from unduh where status='selesai'")[0]
+    sisa = st.unduh_tersisa()
+    if r["n"]:
+        hasil["rata_per_sel_periode"] = {"detik": round(r["d"], 1), "mb_jaringan": round(r["mb"], 1),
+                                         "mb_simpan": round(r["ms"], 1)}
+        hasil["sisa_sel_periode"] = sisa
+        hasil["eta_jam"] = round(sisa * r["d"] / 3600, 1)
+        hasil["perkiraan_simpan_total_gb"] = round((r["tot"] + sisa * r["ms"]) / 1000, 1)
+    hasil["per_wilayah"] = [dict(x) for x in st.baris(
+        "select s.wilayah, u.status, count(*) n from unduh u join sel s using(sel) where u.periode=? "
+        "group by 1, 2 order by 1, 2", (PERIODE_KINI,))]
+    du = shutil.disk_usage(akar)
+    hasil["disk_bebas_gb"] = round(du.free / 1e9, 1)
+    hasil["memori_tersedia_gb"] = round(memori_tersedia_gb(), 1)
+    return hasil

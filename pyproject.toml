@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 uji = ["pytest"]
+nasional = ["geopandas", "pyogrio", "pandas"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

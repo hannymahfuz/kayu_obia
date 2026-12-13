@@ -4,6 +4,7 @@
       --akhir 2026-10-31 --keluar keluaran/s2 [--acuan-mulai ... --acuan-akhir ...] [--aturan berkas.yaml]
   python -m kayu_obia.cli vhr --citra citra.tif --keluar keluaran/vhr [--band red,green,blue,nir]
   python -m kayu_obia.cli sintetis --keluar data/sintetis [--ukuran 3072] [--seed 0]
+  python -m kayu_obia.cli -v nasional {siapkan|unduh|analisis|gabung|status} [--sel ...] [--maks N] [--sekali]
 """
 
 import argparse
@@ -53,11 +54,41 @@ def main(argv=None) -> int:
     si.add_argument("--seed", type=int, default=0)
     si.add_argument("--rgb", action="store_true", help="tulis hanya RGB (tanpa NIR)")
 
+    na = sub.add_parser("nasional", help="pengolahan nasional per sel 0,5 derajat (lihat kayu_obia/nasional.py)")
+    na.add_argument("aksi", choices=["siapkan", "unduh", "analisis", "gabung", "status"])
+    na.add_argument("--akar", help="folder kerja (bawaan KAYU_AKAR atau /data/kayu_obia)")
+    na.add_argument("--sel", help="batasi ke daftar sel, mis. E112.0_S2.0,E113.5_S1.0")
+    na.add_argument("--maks", type=int, help="unduh: maksimum pekerjaan (sel, periode)")
+    na.add_argument("--sekali", action="store_true", help="analisis: jangan menunggu sel baru")
+    na.add_argument("--min-vram-gb", type=float, default=16.0)
+
     a = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
     atur_thread(a.thread)
 
-    if a.perintah == "sentinel2":
+    if a.perintah == "nasional":
+        from pathlib import Path
+
+        from kayu_obia import nasional
+
+        akar = Path(a.akar) if a.akar else nasional.AKAR
+        hanya = a.sel.split(",") if a.sel else None
+        if a.aksi == "siapkan":
+            hasil = nasional.siapkan(akar)
+        elif a.aksi == "unduh":
+            hasil = {"pekerjaan": nasional.jalankan_unduh(akar, hanya, a.maks), **nasional.ringkasan_status(akar)}
+        elif a.aksi == "analisis":
+            from kayu_obia import analisis_nasional as an
+
+            hasil = {"sel": an.jalankan_analisis(akar, terus=not a.sekali, hanya=hanya, min_vram_gb=a.min_vram_gb)}
+        elif a.aksi == "gabung":
+            from kayu_obia import analisis_nasional as an
+
+            hasil = an.gabung(akar)
+        else:
+            hasil = nasional.ringkasan_status(akar)
+    elif a.perintah == "sentinel2":
         from kayu_obia.sentinel2 import jalankan_sentinel2
 
         hasil = jalankan_sentinel2(
