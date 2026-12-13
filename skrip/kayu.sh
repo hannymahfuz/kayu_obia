@@ -2,7 +2,7 @@
 # Pengelola proses nasional kayu_obia di server GPU (systemd --user, slice kayu.slice: MemoryMax 8G, CPU 800%).
 #
 #   bash kayu.sh status            ringkasan antrean, ETA, disk, memori, unit
-#   bash kayu.sh mulai-unduh       jalankan unit kayu-unduh (tahan putus SSH; linger=yes)
+#   bash kayu.sh mulai-unduh [--wilayah kalimantan,sumatra]   unit kayu-unduh (tahan putus SSH; linger=yes)
 #   bash kayu.sh henti-unduh       hentikan unduhan (pekerjaan berjalan kembali ke antrean)
 #   bash kayu.sh mulai-analisis    jalankan unit kayu-analisis (cpu selama training; cuda otomatis setelahnya)
 #   bash kayu.sh henti-analisis
@@ -30,7 +30,7 @@ case "${1:-status}" in
     rm -f "$AKAR/BERHENTI_UNDUH"
     systemd-run --user --unit kayu-unduh "${UMUM[@]}" -p MemoryMax=4G -p Restart=on-failure -p RestartSec=300 \
       -E KAYU_PERANGKAT=cpu -E CUDA_VISIBLE_DEVICES= \
-      bash -c "exec $PY nasional unduh >> $AKAR/log/unduh.log 2>&1"
+      bash -c "exec $PY nasional unduh ${*:2} >> $AKAR/log/unduh.log 2>&1"
     ;;
   henti-unduh)
     touch "$AKAR/BERHENTI_UNDUH"

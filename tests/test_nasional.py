@@ -96,6 +96,7 @@ def test_status_alur(tmp_path):
         st.ubah("insert into sel(sel, urut, wilayah) values (?,?,?)", (sid, i, "x"))
         for p in nasional.PERIODE:
             st.ubah("insert into unduh(sel, periode, status) values (?,?,'antre')", (sid, p))
+    assert st.ambil_unduh(wilayah=["papua"]) is None
     j = st.ambil_unduh()
     assert j == ("E112.0_S02.0", "2025")
     st.tandai_unduh(*j, "gagal", pesan="x")

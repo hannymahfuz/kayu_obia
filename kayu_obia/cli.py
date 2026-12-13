@@ -59,6 +59,7 @@ def main(argv=None) -> int:
     na.add_argument("--akar", help="folder kerja (bawaan KAYU_AKAR atau /data/kayu_obia)")
     na.add_argument("--sel", help="batasi ke daftar sel, mis. E112.0_S2.0,E113.5_S1.0")
     na.add_argument("--maks", type=int, help="unduh: maksimum pekerjaan (sel, periode)")
+    na.add_argument("--wilayah", help="unduh: batasi wilayah, mis. kalimantan,sumatra")
     na.add_argument("--sekali", action="store_true", help="analisis: jangan menunggu sel baru")
     na.add_argument("--min-vram-gb", type=float, default=16.0)
 
@@ -77,7 +78,9 @@ def main(argv=None) -> int:
         if a.aksi == "siapkan":
             hasil = nasional.siapkan(akar)
         elif a.aksi == "unduh":
-            hasil = {"pekerjaan": nasional.jalankan_unduh(akar, hanya, a.maks), **nasional.ringkasan_status(akar)}
+            wil = a.wilayah.split(",") if a.wilayah else None
+            hasil = {"pekerjaan": nasional.jalankan_unduh(akar, hanya, a.maks, wilayah=wil),
+                     **nasional.ringkasan_status(akar)}
         elif a.aksi == "analisis":
             from kayu_obia import analisis_nasional as an
 
