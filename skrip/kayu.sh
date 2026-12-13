@@ -40,7 +40,7 @@ case "${1:-status}" in
     pastikan_slice
     rm -f "$AKAR/BERHENTI_ANALISIS"
     # Tanpa KAYU_PERANGKAT: perangkat dipilih per sel (cuda hanya bila proses training tidak ada dan VRAM bebas >= 16 GB)
-    systemd-run --user --unit kayu-analisis "${UMUM[@]}" -p MemoryMax=6G -p Restart=on-failure -p RestartSec=300 \
+    systemd-run --user --unit kayu-analisis "${UMUM[@]}" -p MemoryMax=5G -p Restart=on-failure -p RestartSec=300 \
       bash -c "exec $PY nasional analisis >> $AKAR/log/analisis.log 2>&1"
     ;;
   henti-analisis)

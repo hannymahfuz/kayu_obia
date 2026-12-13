@@ -21,6 +21,9 @@ os.environ.setdefault("CPL_VSIL_CURL_CACHE_SIZE", str(64 * 1024 * 1024))
 os.environ.setdefault("GDAL_HTTP_MAX_RETRY", "5")
 os.environ.setdefault("GDAL_HTTP_RETRY_DELAY", "3")
 os.environ.setdefault("GDAL_HTTP_TIMEOUT", "180")  # tautan server ~10-15 MB/s dibagi beberapa aliran: 60 dtk terlalu ketat
+# koneksi yang merayap (< 100 KB/s selama 20 dtk; terlihat sesekali ke S3 us-west-2) dibatalkan lalu diulang
+os.environ.setdefault("GDAL_HTTP_LOW_SPEED_LIMIT", "100000")
+os.environ.setdefault("GDAL_HTTP_LOW_SPEED_TIME", "20")
 
 import gzip  # noqa: E402
 import json  # noqa: E402
@@ -747,8 +750,16 @@ def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = N
         skala = np.array([[s2._skala(pilih[j][0], k)[0] for k in s2.BAND] for j in pakai], np.float32)
         offset = np.array([[s2._skala(pilih[j][0], k)[1] for k in s2.BAND] for j in pakai], np.float32)
         H, W = grid.height, grid.width
-        mm = {(j, k): np.memmap(tmp / f"{j}_{k}.dat", dtype=np.uint8 if k == "scl" else np.uint16, mode="r",
-                                shape=(H, W)) for j in pakai for k in (*s2.BAND, "scl")}
+        berkas = {(j, k): os.open(tmp / f"{j}_{k}.dat", os.O_RDONLY) for j in pakai for k in (*s2.BAND, "scl")}
+
+        def baris(j, k, h0, h1):
+            """Baris h0:h1 satu aset via pread (tanpa memmap; halaman dilepas dari page cache)."""
+            dt = np.uint8 if k == "scl" else np.uint16
+            isz = np.dtype(dt).itemsize
+            fd = berkas[(j, k)]
+            buf = os.pread(fd, (h1 - h0) * W * isz, h0 * W * isz)
+            os.posix_fadvise(fd, h0 * W * isz, (h1 - h0) * W * isz, os.POSIX_FADV_DONTNEED)
+            return np.frombuffer(buf, dt).reshape(h1 - h0, W)
         pel = int(round(float(cfg["pelebaran_awan_m"]) / 10.0))
         strip = int(cfg["strip"])
         p_kom = tmp / "komposit.tif"
@@ -761,17 +772,14 @@ def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = N
                 tunggu += tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
                 r1 = min(H, r0 + strip)
                 h0, h1 = max(0, r0 - pel), min(H, r1 + pel)
-                dn = np.stack([np.stack([mm[(j, k)][h0:h1] for k in s2.BAND]) for j in pakai])
-                scl = np.stack([mm[(j, "scl")][h0:h1] for j in pakai])
+                dn = np.stack([np.stack([baris(j, k, h0, h1) for k in s2.BAND]) for j in pakai])
+                scl = np.stack([baris(j, "scl", h0, h1) for j in pakai])
                 med, nv = komposit_strip(dn, scl, skala, offset, valid, pel, (r0 - h0, h1 - r1))
                 w = Window(0, r0, W, r1 - r0)
                 dst.write(med, window=w)
                 dnv.write(nv[None], window=w)
                 n_ok += int((nv > 0).sum())
                 del dn, scl, med, nv
-                if (r0 // strip) % 4 == 3:  # halaman memmap yang sudah dibaca tidak perlu ditahan
-                    for p_ in tmp.glob("*.dat"):
-                        lepas_cache(p_)
             meta_adegan = [{"id": pilih[j][0].id, "tanggal": pilih[j][0].datetime.date().isoformat(),
                             "awan_adegan": pilih[j][0].properties.get("eo:cloud_cover")} for j in pakai]
             tag = {"sel": sel.id, "periode": periode, "rentang": f"{mulai.isoformat()}/{akhir.isoformat()}",
@@ -780,7 +788,8 @@ def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = N
             dnv.update_tags(**{k: v for k, v in tag.items() if k != "band"})
             for i, b in enumerate(s2.BAND, 1):
                 dst.set_band_description(i, b)
-        del mm
+        for fd_ in berkas.values():
+            os.close(fd_)
         t_kom = time.perf_counter() - t_kom
         keluar = akar / "komposit" / periode
         keluar.mkdir(parents=True, exist_ok=True)
@@ -876,6 +885,22 @@ def ringkasan_status(akar: Path = AKAR) -> dict:
         hasil["sisa_sel_periode"] = sisa
         hasil["eta_jam"] = round(sisa * r["d"] / 3600, 1)
         hasil["perkiraan_simpan_total_gb"] = round((r["tot"] + sisa * r["ms"]) / 1000, 1)
+    # ETA berbasis jendela: detik/jendela terukur x perkiraan jendela tersisa (rata-rata sampel per wilayah)
+    rj = st.baris("select sum(detik) d, sum(n_jendela) j, sum(mb_jaringan) mb from unduh where status='selesai' "
+                  "and n_jendela > 0 and mb_jaringan > 50")[0]
+    p_sampel = akar / "log" / "sampel_jendela.json"
+    if rj["j"] and p_sampel.exists():
+        sampel = json.loads(p_sampel.read_text())
+        rata = {w: np.mean([x["jendela"] for x in sampel if x["wilayah"] == w] or [0]) for w in URUT_WILAYAH}
+        sisa_w = {r["wilayah"]: r["n"] for r in st.baris(
+            "select s.wilayah, count(*) n from unduh u join sel s using(sel) where u.status in ('antre','unduh') "
+            "group by 1")}
+        jendela = sum(rata.get(w, 0) * n for w, n in sisa_w.items())
+        dpj = rj["d"] / rj["j"]
+        hasil["eta_berbasis_jendela"] = {
+            "detik_per_jendela": round(dpj, 2), "mb_per_jendela": round(rj["mb"] / rj["j"], 2),
+            "jendela_tersisa": int(jendela), "jam": round(jendela * dpj / 3600, 1),
+            "per_wilayah_jam": {w: round(rata.get(w, 0) * n * dpj / 3600, 1) for w, n in sisa_w.items()}}
     hasil["per_wilayah"] = [dict(x) for x in st.baris(
         "select s.wilayah, u.status, count(*) n from unduh u join sel s using(sel) where u.periode=? "
         "group by 1, 2 order by 1, 2", (PERIODE_KINI,))]
