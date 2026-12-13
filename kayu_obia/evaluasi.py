@@ -12,10 +12,9 @@ from pathlib import Path
 import shapely
 from pyproj import CRS, Transformer
 from shapely.geometry import shape
-from shapely.ops import transform as transform_geom
 from shapely.strtree import STRtree
 
-from kayu_obia.poligon import epsg_utm
+from kayu_obia.poligon import epsg_utm, ubah_geom
 
 
 def baca_poligon(path: str | Path, kelas: str | None = None) -> tuple[list, CRS]:
@@ -36,7 +35,7 @@ def baca_poligon(path: str | Path, kelas: str | None = None) -> tuple[list, CRS]
 
 def ke_utm(geoms: list, crs: CRS, epsg: int) -> list:
     t = Transformer.from_crs(crs, CRS.from_epsg(epsg), always_xy=True).transform
-    return [transform_geom(t, g) for g in geoms]
+    return [ubah_geom(g, t) for g in geoms]
 
 
 def cocokkan(prediksi: list, acuan: list, ambang_iou: float) -> list[tuple[int, int, float]]:
@@ -95,8 +94,8 @@ def evaluasi_berkas(prediksi: str | Path, acuan: str | Path, ambang_iou=(0.5, 0.
     semua = ga or gp
     if not semua:
         return evaluasi_geom([], [], ambang_iou)
-    pusat = transform_geom(Transformer.from_crs(ca if ga else cp, CRS.from_epsg(4326), always_xy=True).transform,
-                           semua[0]).centroid
+    pusat = ubah_geom(semua[0], Transformer.from_crs(ca if ga else cp, CRS.from_epsg(4326),
+                                                    always_xy=True).transform).centroid
     epsg = epsg_utm(pusat.x, pusat.y)
     return evaluasi_geom(ke_utm(gp, cp, epsg), ke_utm(ga, ca, epsg), ambang_iou)
 

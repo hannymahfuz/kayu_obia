@@ -17,10 +17,10 @@ from pyproj import Transformer
 from rasterio.features import rasterize
 from scipy import ndimage
 from shapely.geometry import box, mapping, shape
-from shapely.ops import transform as tg
 
 from kayu_obia import sentinel2 as s2
 from kayu_obia.fitur import peta_indeks
+from kayu_obia.poligon import ubah_geom
 from kayu_obia.perangkat import Pewaktu, atur_thread
 
 
@@ -46,7 +46,7 @@ def main():
     ndk = peta_indeks(torch.nan_to_num(kini), nb)["ndvi"]
     baru = ((ndr >= 0.6) & (ndk <= 0.5) & (ndr - ndk >= 0.2) & vr & vk).numpy()
     ke = Transformer.from_crs(4326, grid.crs, always_xy=True).transform
-    dalam = rasterize([(tg(ke, geom), 1)], out_shape=baru.shape, transform=grid.transform).astype(bool)
+    dalam = rasterize([(ubah_geom(geom, ke), 1)], out_shape=baru.shape, transform=grid.transform).astype(bool)
     jendela = 100  # 100 px x 100 m = 10 km
     jumlah = ndimage.uniform_filter((baru & dalam).astype(float), jendela, mode="constant") * jendela**2
     frak_dalam = ndimage.uniform_filter(dalam.astype(float), jendela, mode="constant")
@@ -56,7 +56,7 @@ def main():
     x0, y1 = t * (c - jendela // 2, r - jendela // 2)
     x1, y0 = t * (c + jendela // 2, r + jendela // 2)
     ke_wgs = Transformer.from_crs(grid.crs, 4326, always_xy=True).transform
-    aoi = tg(ke_wgs, box(x0, y0, x1, y1))
+    aoi = ubah_geom(box(x0, y0, x1, y1), ke_wgs)
     print("bukaan baru di AOI (ha, kasar 100 m):", jumlah[r, c] * 1.0, "waktu", pw.ringkas())
     fc = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {
         "nama": f"AOI uji {nama}", "bukaan_baru_ha_kasar": float(jumlah[r, c])}, "geometry": mapping(aoi)}]}

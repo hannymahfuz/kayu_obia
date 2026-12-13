@@ -12,7 +12,6 @@ from pyproj import CRS, Transformer
 from rasterio.features import shapes
 from scipy import ndimage
 from shapely.geometry import mapping, shape
-from shapely.ops import transform as transform_geom
 from shapely.strtree import STRtree
 
 
@@ -38,6 +37,11 @@ def crs_metrik(crs) -> CRS:
     if c.is_projected and c.axis_info[0].unit_name in ("metre", "meter"):
         return c
     raise ValueError("crs bukan proyeksi metrik; reproyeksi ke UTM lebih dulu")
+
+
+def ubah_geom(geom: shapely.Geometry, fungsi) -> shapely.Geometry:
+    """Terapkan fungsi transformasi koordinat (x, y) -> (x', y') (mis. Transformer.transform) ke geometri."""
+    return shapely.transform(geom, lambda xy: np.column_stack(fungsi(xy[:, 0], xy[:, 1])))
 
 
 def ukur(geom: shapely.Geometry) -> tuple[float, float, float]:
@@ -148,7 +152,7 @@ def ke_geojson(poligon: list[Poligon], crs, label_keluaran: dict | None = None, 
     ubah = Transformer.from_crs(CRS.from_user_input(crs), CRS.from_epsg(4326), always_xy=True).transform
     fitur = []
     for i, p in enumerate(sorted(poligon, key=lambda p: -p.skor)):
-        g = shapely.set_precision(transform_geom(ubah, p.geom), 10.0 ** (-presisi))
+        g = shapely.set_precision(ubah_geom(p.geom, ubah), 10.0 ** (-presisi))
         prop = {
             "id": i + 1,
             "kelas": p.kelas,

@@ -49,7 +49,6 @@ from pyproj import Transformer  # noqa: E402
 from rasterio.enums import Resampling  # noqa: E402
 from rasterio.vrt import WarpedVRT  # noqa: E402
 from shapely.geometry import box, mapping, shape  # noqa: E402
-from shapely.ops import transform as transform_geom  # noqa: E402
 
 from kayu_obia import aturan as modul_aturan  # noqa: E402
 from kayu_obia import poligon as modul_poligon  # noqa: E402
@@ -110,7 +109,7 @@ def buat_grid(aoi_wgs: shapely.Geometry, resolusi: float = 10.0) -> Grid:
     c = aoi_wgs.centroid
     epsg = modul_poligon.epsg_utm(c.x, c.y)
     ke_utm = Transformer.from_crs(4326, epsg, always_xy=True).transform
-    minx, miny, maxx, maxy = transform_geom(ke_utm, aoi_wgs).bounds
+    minx, miny, maxx, maxy = modul_poligon.ubah_geom(aoi_wgs, ke_utm).bounds
     minx, miny = np.floor(minx / resolusi) * resolusi, np.floor(miny / resolusi) * resolusi
     maxx, maxy = np.ceil(maxx / resolusi) * resolusi, np.ceil(maxy / resolusi) * resolusi
     w, h = int(round((maxx - minx) / resolusi)), int(round((maxy - miny) / resolusi))
@@ -307,7 +306,7 @@ def _masker_aoi(grid: Grid) -> np.ndarray:
     from rasterio.features import rasterize
 
     ke_utm = Transformer.from_crs(4326, grid.crs, always_xy=True).transform
-    g = transform_geom(ke_utm, grid.aoi_wgs)
+    g = modul_poligon.ubah_geom(grid.aoi_wgs, ke_utm)
     return rasterize([(g, 1)], out_shape=(grid.height, grid.width), transform=grid.transform, fill=0,
                      dtype="uint8").astype(bool)
 

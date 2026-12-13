@@ -216,7 +216,7 @@ def buat_adegan(
     citra = np.clip(citra, 0.001, 1.0).astype(np.float32)
 
     tf = Affine(r, 0, asal[0], 0, -r, asal[1])
-    tumpukan = [Polygon([tf * xy for xy in p.exterior.coords]) for p in tumpukan_px]
+    tumpukan = [Polygon([(tf.c + tf.a * x, tf.f + tf.e * y) for x, y in p.exterior.coords]) for p in tumpukan_px]
     return Adegan(citra, label, tf, CRS_SINTETIS, tumpukan, r)
 
 
