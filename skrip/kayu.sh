@@ -28,7 +28,7 @@ case "${1:-status}" in
   mulai-unduh)
     pastikan_slice
     rm -f "$AKAR/BERHENTI_UNDUH"
-    systemd-run --user --unit kayu-unduh "${UMUM[@]}" -p MemoryMax=4G -p Restart=on-failure -p RestartSec=300 \
+    systemd-run --user --unit kayu-unduh "${UMUM[@]}" -p MemoryMax=5G -p Restart=on-failure -p RestartSec=300 \
       -E KAYU_PERANGKAT=cpu -E CUDA_VISIBLE_DEVICES= \
       bash -c "exec $PY nasional unduh ${*:2} >> $AKAR/log/unduh.log 2>&1"
     ;;
