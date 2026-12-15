@@ -1,0 +1,6 @@
+-- 03_indeks_analyze.sql: indeks GiST + ANALYZE pada staging (sebelum QC dan swap).
+\set ON_ERROR_STOP on
+CREATE INDEX IF NOT EXISTS "KAYU_OBIA_UJI_KANDIDAT_STG_geom_gist" ON public."KAYU_OBIA_UJI_KANDIDAT_STG" USING gist (geom);
+CREATE INDEX IF NOT EXISTS "KAYU_OBIA_UJI_BUKAAN_STG_geom_gist"   ON public."KAYU_OBIA_UJI_BUKAAN_STG"   USING gist (geom);
+ANALYZE public."KAYU_OBIA_UJI_KANDIDAT_STG";
+ANALYZE public."KAYU_OBIA_UJI_BUKAAN_STG";

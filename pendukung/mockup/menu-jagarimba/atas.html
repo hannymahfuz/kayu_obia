@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup menu atas JAGA RIMBA</title>
+<style>
+:root{--hijau:#14532d;--hijau-muda:#e8f1ea;--tinta:#1b1f1c;--tinta-2:#5b615c;--garis:#e3e6e2;--latar:#f5f6f4}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--tinta);background:var(--latar);font-size:14px}
+button{font:inherit;color:inherit}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--hijau);outline-offset:2px}
+/* Bar utama */
+.bar{position:sticky;top:0;z-index:20;background:var(--hijau);color:#fff}
+.bar-dalam{display:flex;align-items:center;gap:8px;height:60px;padding:0 20px}
+.logo{display:flex;align-items:center;gap:10px;margin-right:12px;white-space:nowrap}
+.logo i{width:34px;height:34px;border-radius:9px;background:#fff;color:var(--hijau);display:grid;place-items:center;font:700 12px/1 inherit;font-style:normal}
+.logo b{font-size:15px}
+.modul{display:flex;align-items:stretch;height:100%;gap:2px;flex:1 1 auto;min-width:0;overflow:hidden}
+.kanan{flex:0 0 auto}
+.tab.sembunyi{display:none}
+.tab{display:flex;align-items:center;gap:6px;height:100%;padding:0 12px;border:0;background:none;color:#dbe9df;cursor:pointer;white-space:nowrap;font-weight:500;border-bottom:3px solid transparent}
+.tab:hover,.tab[aria-expanded="true"]{color:#fff;background:rgba(255,255,255,.08)}
+.tab.aktif{color:#fff;border-bottom-color:#9fd3b0}
+.tab svg{width:14px;height:14px;opacity:.8}
+.kanan{display:flex;align-items:center;gap:6px;margin-left:auto}
+.cari{display:flex;align-items:center;gap:8px;height:38px;width:240px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:9px;background:rgba(255,255,255,.1);color:#e6f0e9;cursor:pointer;text-align:left}
+.cari kbd{margin-left:auto;font:11px/1 inherit;padding:3px 6px;border:1px solid rgba(255,255,255,.3);border-radius:5px}
+.ib{width:38px;height:38px;border:0;border-radius:9px;background:none;color:#e6f0e9;display:grid;place-items:center;cursor:pointer}
+.ib:hover,.ib[aria-expanded="true"]{background:rgba(255,255,255,.12)}
+.tab2{display:flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:0;border-radius:9px;background:none;color:#e6f0e9;cursor:pointer;white-space:nowrap;font-weight:500}
+.tab2:hover,.tab2[aria-expanded="true"]{background:rgba(255,255,255,.12);color:#fff}
+.avatar{width:32px;height:32px;border-radius:50%;background:#d9e7dd;color:var(--hijau);display:grid;place-items:center;font:700 12px/1 inherit}
+/* Mega menu */
+.mega{position:absolute;left:0;right:0;top:60px;background:#fff;color:var(--tinta);border-bottom:1px solid var(--garis);box-shadow:0 18px 40px rgba(0,0,0,.12);display:none}
+.mega.buka{display:block}
+.mega-dalam{max-width:1280px;margin:0 auto;padding:22px 28px 26px;display:grid;grid-template-columns:240px 1fr;gap:28px}
+.mega-kiri h2{margin:0 0 6px;font-size:18px}
+.mega-kiri p{margin:0;color:var(--tinta-2);font-size:13px;line-height:1.5}
+.mega-kolom{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:18px 24px}
+.kol h3{margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#3f6b4f;display:flex;align-items:center;gap:6px}
+.kol h4{margin:10px 0 2px;font-size:12px;font-weight:600;color:var(--tinta-2)}
+.kol a{display:flex;align-items:center;gap:6px;padding:5px 8px;margin:0 -8px;border-radius:6px;text-decoration:none;font-size:13px;line-height:1.35}
+.kol a:hover{background:#f1f3f0}
+.kol a.aktif{background:var(--hijau-muda);color:var(--hijau);font-weight:600}
+.lencana{font-size:10px;font-weight:700;color:#fff;background:var(--hijau);padding:2px 6px;border-radius:999px;letter-spacing:0;text-transform:none}
+.luar{width:12px;height:12px;color:#8a908b;flex:0 0 12px}
+/* Sub-bar */
+.subbar{background:#fff;border-bottom:1px solid var(--garis);position:sticky;top:60px;z-index:10}
+.subbar-dalam{display:flex;align-items:center;gap:20px;height:48px;padding:0 20px;overflow-x:auto}
+.remah{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--tinta-2);white-space:nowrap}
+.remah b{color:var(--tinta)}
+.pisah{width:1px;height:22px;background:var(--garis);flex:0 0 1px}
+.subtab{display:flex;gap:4px;height:100%}
+.subtab a{display:flex;align-items:center;padding:0 12px;text-decoration:none;color:var(--tinta-2);font-weight:500;white-space:nowrap;border-bottom:2px solid transparent}
+.subtab a:hover{color:var(--tinta)}
+.subtab a.aktif{color:var(--hijau);border-bottom-color:var(--hijau);font-weight:600}
+/* Konten */
+.isi{max-width:1280px;margin:0 auto;padding:24px 28px;display:flex;flex-direction:column;gap:18px}
+.kartu{background:#fff;border:1px solid var(--garis);border-radius:14px;padding:20px}
+.peta{height:360px;border-radius:14px;border:1px solid var(--garis);background:linear-gradient(135deg,#dfe9e1,#cfdcd2);display:grid;place-items:center;color:#4b6352;font-weight:600}
+.banner{padding:10px 14px;border-radius:8px;background:#fff8e6;border:1px solid #f3dfa6;font-size:12px;color:#6b4e00}
+.banner a{color:#6b4e00;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.grid h3{margin:0 0 8px;font-size:14px}.grid ul{margin:0;padding-left:18px;color:var(--tinta-2);font-size:13px;line-height:1.6}
+/* Palet cari */
+.latar-palet{position:fixed;inset:0;background:rgba(11,20,14,.35);display:none;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:40}
+.latar-palet.buka{display:flex}
+.palet{width:min(640px,92vw);background:#fff;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.2);overflow:hidden}
+.palet input{width:100%;border:0;border-bottom:1px solid var(--garis);padding:16px 18px;font:inherit;font-size:16px;outline:none}
+.hasil{max-height:52vh;overflow:auto;padding:6px}
+.hasil a{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:8px;text-decoration:none}
+.hasil a span{font-size:12px;color:var(--tinta-2)}
+.hasil a.sorot,.hasil a:hover{background:var(--hijau-muda)}
+.hasil p{padding:12px;color:var(--tinta-2);margin:0}
+.tab.lebih{display:none}.tab.lebih.tampil{display:flex}
+@media (max-width:1360px){.tab2 span{display:none}.cari{width:44px;padding:0;justify-content:center}.cari span,.cari kbd{display:none}}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="bar-dalam">
+    <div class="logo"><i aria-hidden="true">JR</i><b>JAGA RIMBA</b></div>
+    <nav class="modul" id="modul" aria-label="Modul"></nav>
+    <div class="kanan">
+      <button type="button" class="cari" id="bukaCari" aria-label="Cari menu (Ctrl+K)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Cari menu…</span><kbd>Ctrl K</kbd></button>
+      <button type="button" class="tab2" data-mega="ALAT" aria-expanded="false" aria-controls="mega"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Tools</span></button>
+      <button type="button" class="tab2" data-mega="LAYANAN" aria-expanded="false" aria-controls="mega"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Layanan unit</span></button>
+      <button type="button" class="tab2" data-mega="ADMIN" aria-expanded="false" aria-controls="mega"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>Manajemen</span></button>
+      <button type="button" class="ib" aria-label="Notifikasi"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/></svg></button>
+      <span class="avatar" aria-label="Super Admin">SA</span>
+    </div>
+  </div>
+  <div class="mega" id="mega" role="region" aria-label="Isi menu"></div>
+</header>
+
+<div class="subbar">
+  <div class="subbar-dalam">
+    <nav class="remah" aria-label="Lokasi halaman"><span>Sekretariat Jenderal</span><span aria-hidden="true">›</span><b>PUSBANG</b></nav>
+    <span class="pisah" aria-hidden="true"></span>
+    <nav class="subtab" aria-label="Halaman PUSBANG"><a href="#" class="aktif" aria-current="page">Ringkasan Roadmap</a><a href="#">Lokasi Prioritas</a></nav>
+  </div>
+</div>
+
+<main class="isi">
+  <p class="banner">Mockup alternatif: menu di atas. Arahkan kursor atau klik nama modul untuk membuka panel menunya. Bandingkan dengan <a href="index.html">versi sidebar kiri</a>.</p>
+  <section class="kartu">
+    <p style="margin:0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#3f6b4f">Sekretariat Jenderal · PUSBANG</p>
+    <h1 style="margin:4px 0 6px;font-size:26px">Ringkasan Roadmap Pencegahan Karhutla 2027</h1>
+    <p style="margin:0;color:var(--tinta-2);font-size:13px">Area konten selebar layar. Halaman peta mendapat ruang penuh karena tidak ada sidebar.</p>
+  </section>
+  <div class="peta" aria-hidden="true">Area peta / dashboard (lebar penuh)</div>
+  <section class="grid">
+    <div class="kartu"><h3>Cara kerja menu atas</h3><ul><li>Baris hijau: 9 modul Eselon I di kiri; di kanan Cari menu (Ctrl+K), Tools, Layanan unit (dulu menu atas), dan Manajemen (khusus admin)</li><li>Klik atau arahkan kursor ke modul: panel lebar berisi semua grup dan halaman dalam kolom</li><li>Baris putih: posisi saat ini dan tab halaman dalam grup yang sama</li><li>Layar sempit: modul yang tidak muat masuk ke "Lainnya"</li></ul></div>
+    <div class="kartu"><h3>Dibanding sidebar kiri</h3><ul><li>Lebih: konten dan peta selebar layar; semua halaman satu modul terlihat sekaligus</li><li>Kurang: nama modul harus pendek (singkatan) agar muat satu baris; SDMO (24 halaman) membuat panel tinggi</li><li>Kurang: tidak ada tempat tetap untuk Favorit dan Terakhir dibuka (dipindah ke panel cari)</li></ul></div>
+  </section>
+</main>
+
+<div class="latar-palet" id="palet" role="dialog" aria-modal="true" aria-label="Cari menu">
+  <div class="palet">
+    <input id="kueri" type="search" placeholder="Cari halaman, mis. kenaikan pangkat, hotspot, PBPH…" aria-label="Kata kunci" autocomplete="off">
+    <div class="hasil" id="hasil" role="listbox"></div>
+  </div>
+</div>
+
+<script>
+const L = (n, ext) => ({n, ext: !!ext});
+const MENU = [
+ {kode:'SETJEN', nama:'Sekretariat Jenderal', ket:'Kepegawaian, barang milik negara, dan roadmap pengembangan.', grup:[
+  {nama:'SDM dan Organisasi (SDMO)', sub:[
+   {nama:'Karier dan jabatan', hal:[L('Penetapan Angka Kredit (PAK)'),L('Kenaikan Pangkat'),L('Alih Jenjang'),L('Alih Tugas'),L('Penempatan Kembali'),L('Pengangkatan Pertama')]},
+   {nama:'Pendidikan dan pelatihan', hal:[L('Izin Belajar'),L('Perpanjangan Izin Belajar'),L('Usulan Diklat Fungsional'),L('Rekap Pelatihan dan Diklat'),L('Rekap IDP')]},
+   {nama:'Seleksi dan uji kompetensi', hal:[L('Seleksi 4K'),L('Ujikom Perpindahan'),L('Usulan Ujikom Kenaikan Jabatan')]},
+   {nama:'Data dan analisis pegawai', hal:[L('DB Pegawai KLHK'),L('Data Pegawai PKTL'),L('AKPK PNS + PPPK'),L('Proyeksi Pensiun'),L('Database ATPA'),L('Database KTPA'),L('Rumpun Pelaksana'),L('Rumpun Jabatan'),L('Data Ortala'),L('PIPG')]}]},
+  {nama:'Barang Milik Negara (BMN)', hal:[L('Aset 1'),L('Aset 2')]},
+  {nama:'PUSBANG', baru:true, hal:[L('Ringkasan Roadmap'),L('Lokasi Prioritas')]}]},
+ {kode:'ITJEN', nama:'Inspektorat Jenderal', ket:'Pengawasan internal dan hasil pemeriksaan.', grup:[
+  {nama:'Inspektorat', hal:[L('Inspektorat I'),L('Inspektorat II'),L('Inspektorat III'),L('Inspektorat Investigasi')]},
+  {nama:'Hasil dan audit', hal:[L('Laporan Hasil Pemeriksaan (LHP)'),L('Audit Log')]}]},
+ {kode:'PLANOLOGI', nama:'Planologi Kehutanan', ket:'Inventarisasi, pengukuhan, dan penggunaan kawasan hutan.', grup:[
+  {nama:'IPSDH', hal:[L('Meja Kerja'),L('Simontana')]},
+  {nama:'Pengukuhan Kawasan Hutan', hal:[L('Dashboard'),L('SK TORA')]},
+  {nama:'RPKH-PWPH', hal:[L('Informasi KPH'),L('KHKP'),L('KHDTK'),L('KHDTK Revisi'),L('Pelepasan Kawasan Hutan Parsial'),L('Permohonan PPTPKH')]},
+  {nama:'Penggunaan Kawasan Hutan', hal:[L('Dashboard PPKH'),L('Permohonan Penggunaan Kawasan Hutan')]}]},
+ {kode:'KSDAE', nama:'Konservasi Sumber Daya Alam dan Ekosistem', ket:'Kawasan konservasi, kerja sama, dan jasa lingkungan.', grup:[
+  {nama:'PK', hal:[L('Kawasan Konservasi'),L('Kemitraan Konservasi'),L('Kerja Sama')]},
+  {nama:'KK', hal:[L('KK')]},{nama:'KSG', hal:[L('KSG')]},
+  {nama:'PJL', hal:[L('Pengusahaan Sarana Jasa Lingkungan Wisata Alam (PBPSWA)'),L('Permohonan dan Penerbitan PBPSWA'),L('Penetapan Areal Pemanfaatan Air dan Energi Air (PAPA)')]},
+  {nama:'PEBAB', hal:[L('PEBAB')]}]},
+ {kode:'PDASRH', nama:'Pengelolaan DAS dan Rehabilitasi Hutan', ket:'Rehabilitasi DAS, reklamasi, dan realisasi RHL.', grup:[
+  {nama:'TKTRH', hal:[L('Dashboard'),L('Usulan Penetapan Lokasi Rehab DAS'),L('Rehabilitasi DAS'),L('Reklamasi Hutan')]},
+  {nama:'Rehabilitasi Hutan (RH)', hal:[L('Ringkasan Realisasi'),L('RHL')]}]},
+ {kode:'PHL', nama:'Pengelolaan Hutan Lestari', ket:'Perizinan berusaha, produksi, dan ekspor hasil hutan.', grup:[
+  {nama:'Dashboard', hal:[L('PBPH'),L('Penanaman PBPH'),L('Kemitraan PBPH'),L('Produksi Kayu Bulat'),L('PNBP Hasil Pemanfaatan Hutan'),L('PBPHH'),L('Produksi Kayu Olahan'),L('Ekspor Hasil Hutan')]},
+  {nama:'BUPH', hal:[L('Dashboard'),L('Permohonan PBPH'),L('Persetujuan Komitmen PBPH'),L('Usulan Penerbitan SK PBPH'),L('PBPH SK Definitif')]},
+  {nama:'BRPH', hal:[L('BRPH')]},{nama:'PUPH', hal:[L('PUPH')]},{nama:'IPHH', hal:[L('IPHH')]},{nama:'BPPHH', hal:[L('BPPHH')]}]},
+ {kode:'PS', nama:'Perhutanan Sosial', ket:'Skema perhutanan sosial, hutan adat, dan usaha.', grup:[
+  {nama:'PKPS', hal:[L('Dashboard'),L('Hutan Desa'),L('Hutan Tanaman Rakyat'),L('Hutan Kemasyarakatan'),L('Kemitraan Kehutanan'),L('Hutan Adat (skema PS)')]},
+  {nama:'PKTHA', hal:[L('Hutan Adat (penetapan)')]},
+  {nama:'PUPS', hal:[L('KUPS')]},{nama:'PPS', hal:[L('Pesan KPS')]}]},
+ {kode:'GAKKUM', nama:'Penegakan Hukum', ket:'Pengendalian kebakaran hutan dan lahan.', grup:[
+  {nama:'Pengendalian Kebakaran Hutan dan Lahan (PKHL)', hal:[L('Hotspot'),L('Firespot')]}]},
+ {kode:'BP2SDM', nama:'Penyuluhan dan Pengembangan SDM', ket:'Kelompok tani hutan dan pengembangan SDM.', grup:[
+  {nama:'Kelompok', hal:[L('KTH'),L('NTE'),L('PPPSDM'),L('PPGPH')]}]},
+ {kode:'ALAT', nama:'Tools', ket:'Alat lintas unit.', ikon:true, grup:[
+  {nama:'Dashboard', hal:[L('Dashboard Perhutanan Sosial'),L('Dashboard PHL'),L('Dashboard PDASRH')]},
+  {nama:'Pemantauan', hal:[L('Monitoring'),L('Early Warning'),L('Lahan Kritis')]},
+  {nama:'Analisis dan mutu', hal:[L('Analisis'),L('QA')]}]},
+ {kode:'LAYANAN', nama:'Layanan unit', ket:'Dulu menu atas (bagian TOP di DB). "(tanpa tautan)" = belum ada alamat di DB.', ikon:true, grup:[
+  {nama:'Sekretariat Jenderal', hal:[L('BMN (tanpa tautan)')]},
+  {nama:'Planologi Kehutanan', hal:[L('Sigap',1),L('Simontana (NFMS)',1),L('Sinergi',1),L('Sikukuh',1),L('SITAKHI (tanpa tautan)'),L('SINPASDOK',1)]},
+  {nama:'Perhutanan Sosial', sub:[{nama:'PKPS', hal:[L('Hutan Desa'),L('Hutan Tanaman Rakyat'),L('Kemitraan Kehutanan'),L('Hutan Kemasyarakatan')]},{nama:'PKTHA', hal:[L('Hutan Adat (tanpa tautan)')]},{nama:'PUPS', hal:[L('KUPS (tanpa tautan)')]},{nama:'PPS', hal:[L('Pendampingan (tanpa tautan)')]}]},
+  {nama:'Pengelolaan Hutan Lestari', hal:[L('Rencana Kerja Usaha Pemanfaatan Hutan (tanpa tautan)')]},
+  {nama:'PDASRH', sub:[{nama:'Dit. Perencanaan dan Evaluasi PDAS', hal:[L('SIPDASRH (tanpa tautan)')]},{nama:'Dit. Rehabilitasi Hutan', hal:[L('(belum ada isi)')]},{nama:'Dit. Teknik KTRH', hal:[L('SiCerdas (tanpa tautan)')]}]},
+  {nama:'Penegakan Hukum dan KSDAE', hal:[L('(belum ada isi)')]}]},
+ {kode:'ADMIN', nama:'Manajemen', ket:'Khusus admin.', ikon:true, grup:[
+  {nama:'Pengguna dan menu', hal:[L('Akun'),L('Menu')]},
+  {nama:'Peta dan data', hal:[L('Map Service'),L('Simbologi'),L('Landsat'),L('IGT'),L('IGT Rules & Relation')]},
+  {nama:'Komunikasi', hal:[L('SMS Blast')]}]}
+];
+const AKTIF = 'Ringkasan Roadmap';
+const luar = '<svg class="luar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-label="aplikasi luar"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>';
+const turun = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+const SEMUA = []; let isiIndeks = true;
+const link = (h, jejak) => { if (isiIndeks) SEMUA.push({n:h.n, jejak, ext:h.ext}); const a = h.n===AKTIF; return `<a href="#"${a?' class="aktif" aria-current="page"':''}>${h.n}${h.ext?luar:''}</a>`; };
+function panel(m){
+  return `<div class="mega-dalam"><div class="mega-kiri"><h2>${m.nama}</h2><p>${m.ket}</p></div><div class="mega-kolom">${m.grup.map(g=>`<div class="kol"><h3>${g.nama}${g.baru?' <span class="lencana">Baru</span>':''}</h3>${g.sub?g.sub.map(s=>`<h4>${s.nama}</h4>${s.hal.map(h=>link(h, m.nama+' › '+g.nama)).join('')}`).join(''):g.hal.map(h=>link(h, m.nama+' › '+g.nama)).join('')}</div>`).join('')}</div></div>`;
+}
+const modul = document.getElementById('modul'), mega = document.getElementById('mega');
+let EKSTRA = [];
+modul.innerHTML = MENU.filter(m=>!m.ikon).map(m=>`<button type="button" class="tab${JSON.stringify(m).includes(AKTIF)?' aktif':''}" data-mega="${m.kode}" aria-expanded="false" aria-controls="mega" title="${m.nama}">${m.kode}${turun}</button>`).join('')
+  + `<button type="button" class="tab lebih" data-mega="LEBIH" aria-expanded="false" aria-controls="mega">Lainnya${turun}</button>`;
+MENU.forEach(m=>panel(m)); isiIndeks = false;
+// Modul yang tidak muat di baris dipindah ke "Lainnya" (dihitung dari lebar nyata, bukan titik henti tetap).
+function aturTab(){
+  const tabs = [...modul.querySelectorAll('.tab:not(.lebih)')], lebih = modul.querySelector('.lebih');
+  tabs.forEach(t=>t.classList.remove('sembunyi')); lebih.classList.remove('tampil'); EKSTRA = [];
+  if (modul.scrollWidth <= modul.clientWidth) return;
+  lebih.classList.add('tampil');
+  for (let i = tabs.length - 1; i >= 0 && modul.scrollWidth > modul.clientWidth; i--){ tabs[i].classList.add('sembunyi'); EKSTRA.unshift(tabs[i].dataset.mega); }
+}
+addEventListener('resize', aturTab); aturTab(); // isi indeks cari sekali
+let terbuka = null, tunda;
+function buka(kode, tombol){
+  if (terbuka === kode) return;
+  document.querySelectorAll('[data-mega]').forEach(b=>b.setAttribute('aria-expanded','false'));
+  const m = kode==='LEBIH' ? {nama:'Modul lainnya', ket:'Modul yang tidak muat di baris atas.', grup:MENU.filter(x=>EKSTRA.includes(x.kode)).map(x=>({nama:x.nama, hal:x.grup.flatMap(g=>g.hal||g.sub.flatMap(s=>s.hal)).slice(0,8)}))} : MENU.find(x=>x.kode===kode);
+  mega.innerHTML = panel(m); mega.classList.add('buka'); tombol.setAttribute('aria-expanded','true'); terbuka = kode;
+}
+function tutup(){ mega.classList.remove('buka'); document.querySelectorAll('[data-mega]').forEach(b=>b.setAttribute('aria-expanded','false')); terbuka = null; }
+document.querySelectorAll('[data-mega]').forEach(b=>{
+  b.addEventListener('click', ()=> terbuka===b.dataset.mega ? tutup() : buka(b.dataset.mega, b));
+  b.addEventListener('mouseenter', ()=>{ clearTimeout(tunda); if (terbuka) buka(b.dataset.mega, b); });
+});
+document.querySelector('.bar').addEventListener('mouseleave', ()=>{ tunda = setTimeout(tutup, 250); });
+document.querySelector('.bar').addEventListener('mouseenter', ()=> clearTimeout(tunda));
+document.addEventListener('click', e=>{ if (!e.target.closest('.bar')) tutup(); });
+// Palet cari
+const palet = document.getElementById('palet'), kueri = document.getElementById('kueri'), hasil = document.getElementById('hasil');
+let sorot = 0;
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g,' ');
+function cari(){
+  const q = norm(kueri.value).trim().split(/\s+/).filter(Boolean);
+  const r = SEMUA.filter(x => q.every(w => norm(x.n+' '+x.jejak).includes(w))).slice(0, 30);
+  sorot = 0;
+  hasil.innerHTML = r.length ? r.map((x,i)=>`<a href="#" role="option" class="${i===0?'sorot':''}">${x.n}<span>${x.jejak}</span></a>`).join('') : '<p>Tidak ada halaman yang cocok.</p>';
+}
+function bukaPalet(){ tutup(); palet.classList.add('buka'); kueri.value=''; cari(); kueri.focus(); }
+document.getElementById('bukaCari').onclick = bukaPalet;
+kueri.oninput = cari;
+palet.onclick = e => { if (e.target === palet) palet.classList.remove('buka'); };
+document.addEventListener('keydown', e=>{
+  if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='k'){ e.preventDefault(); bukaPalet(); return; }
+  if (e.key==='Escape'){ if (palet.classList.contains('buka')) palet.classList.remove('buka'); else tutup(); return; }
+  if (!palet.classList.contains('buka')) return;
+  const it = [...hasil.querySelectorAll('a')];
+  if ((e.key==='ArrowDown'||e.key==='ArrowUp') && it.length){ e.preventDefault(); it[sorot].classList.remove('sorot'); sorot=(sorot+(e.key==='ArrowDown'?1:-1)+it.length)%it.length; it[sorot].classList.add('sorot'); it[sorot].scrollIntoView({block:'nearest'}); }
+});
+</script>
+</body>
+</html>

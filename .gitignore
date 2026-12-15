@@ -7,3 +7,5 @@ keluaran/
 *.egg-info/
 keluaran_*.log
 p.out
+.~lock.*
+~$*
