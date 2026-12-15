@@ -100,7 +100,8 @@ def _jalan(tmp_path, aktif, st):
         diproses.append((sid, [i.id for i in its]))
         return {"adegan_dipakai": [i.id for i in its], "n_jendela": 3}
 
-    def analisis(sid, sumber):
+    def analisis(sid, sumber, tanggal):
+        diproses.append(("tanggal", tanggal))
         return {"kejadian": {"BARU": 2, "BARU_per_provinsi": {"Kalteng": 2}}}
 
     r = harian.jalankan_harian(
@@ -122,13 +123,29 @@ def test_harian_hanya_antre_saat_unduhan_nasional(tmp_path):
 def test_harian_proses_sel_siap(tmp_path):
     st = _status(tmp_path, ["E112.0_S02.0"])
     r, diproses = _jalan(tmp_path, False, st)
-    assert diproses == [("E112.0_S02.0", ["S2A_BARU"])]
+    # tanggal kejadian = tanggal akuisisi citra (5 Des), bukan tanggal proses (13 Des)
+    assert diproses == [("E112.0_S02.0", ["S2A_BARU"]), ("tanggal", "2026-12-05")]
+    assert r["diproses"][0]["tanggal_citra"] == "2026-12-05"
     assert r["kandidat_baru_per_provinsi"] == {"Kalteng": 2}
     assert st.baris("select status from adegan_baru")[0]["status"] == "diproses"
     assert st.baris("select penanda_harian from sel")[0]["penanda_harian"].startswith("2026-12-05")
     # hari berikutnya tanpa adegan baru: tidak ada yang diproses ulang
     r2, d2 = _jalan(tmp_path, False, st)
     assert d2 == [] and r2["deteksi"]["pasangan_baru"] == 0
+
+
+def test_harian_batas_wilayah(tmp_path, monkeypatch):
+    # sel kalimantan (fixture) tidak diproses saat hanya sumatra; adegannya tetap tercatat antre
+    st = _status(tmp_path, ["E112.0_S02.0"])
+    monkeypatch.setenv("KAYU_HARIAN_WILAYAH", "sumatra")
+    r, diproses = _jalan(tmp_path, False, st)
+    assert diproses == [] and r["wilayah"] == ["sumatra"] and r["sel_ditunda_wilayah_lain"] == 1
+    assert r["sel_menunggu_komposit_awal"] == 0
+    assert st.baris("select status from adegan_baru")[0]["status"] == "antre"
+    # dilanjutkan: tanpa batas -> sel yang tertunda diproses
+    monkeypatch.setenv("KAYU_HARIAN_WILAYAH", "")
+    r2, d2 = _jalan(tmp_path, False, st)
+    assert d2[0] == ("E112.0_S02.0", ["S2A_BARU"]) and r2["wilayah"] == "semua"
 
 
 def test_harian_sel_belum_lengkap_menunggu(tmp_path):

@@ -10,6 +10,7 @@
 #   bash kayu.sh log [unduh|analisis]
 #   bash kayu.sh ulang-gagal       kembalikan semua yang gagal ke antrean (percobaan direset)
 #   bash kayu.sh pasang-harian     pasang + aktifkan kayu-harian.timer (02:00 WIB tiap hari)
+#   bash kayu.sh pasang-citra      server petak citra sebelum/sesudah (8765) + timer pratinjau tiap jam; henti-citra; pratinjau-sekarang
 #   bash kayu.sh harian-sekarang   paksa jalan pembaruan harian sekarang (systemctl --user start kayu-harian)
 #   bash kayu.sh henti-harian      nonaktifkan timer harian
 set -u
@@ -62,6 +63,20 @@ print("unduh", db.execute("update unduh set status='antre', percobaan=0 where st
 print("analisis", db.execute("update analisis set status='antre', percobaan=0 where status='gagal'").rowcount)
 db.commit()
 P
+    ;;
+  pasang-citra)
+    # server petak citra sebelum/sesudah (port 8765, jaringan internal) + pratinjau tiap jam
+    pastikan_slice
+    cp "$AKAR/kode/skrip/systemd/kayu-citra.service" "$AKAR/kode/skrip/systemd/kayu-citra-pratinjau.service"        "$AKAR/kode/skrip/systemd/kayu-citra-pratinjau.timer" ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now kayu-citra.service kayu-citra-pratinjau.timer
+    systemctl --user list-timers kayu-citra-pratinjau.timer --no-pager
+    ;;
+  henti-citra)
+    systemctl --user disable --now kayu-citra.service kayu-citra-pratinjau.timer
+    ;;
+  pratinjau-sekarang)
+    systemctl --user start --no-block kayu-citra-pratinjau.service
     ;;
   pasang-harian)
     pastikan_slice

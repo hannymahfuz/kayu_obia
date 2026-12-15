@@ -12,7 +12,6 @@ import json
 import logging
 from datetime import date
 
-from kayu_obia.perangkat import atur_thread
 
 
 def _tanggal(s: str) -> date:
@@ -55,18 +54,27 @@ def main(argv=None) -> int:
     si.add_argument("--rgb", action="store_true", help="tulis hanya RGB (tanpa NIR)")
 
     na = sub.add_parser("nasional", help="pengolahan nasional per sel 0,5 derajat (lihat kayu_obia/nasional.py)")
-    na.add_argument("aksi", choices=["siapkan", "unduh", "analisis", "gabung", "status", "harian"])
+    na.add_argument("aksi", choices=["siapkan", "unduh", "analisis", "gabung", "status", "harian", "bagi", "rpc", "jarak"])
     na.add_argument("--akar", help="folder kerja (bawaan KAYU_AKAR atau /data/kayu_obia)")
     na.add_argument("--sel", help="batasi ke daftar sel, mis. E112.0_S2.0,E113.5_S1.0")
     na.add_argument("--maks", type=int, help="unduh: maksimum pekerjaan (sel, periode)")
     na.add_argument("--wilayah", help="unduh: batasi wilayah, mis. kalimantan,sumatra")
     na.add_argument("--sekali", action="store_true", help="analisis: jangan menunggu sel baru")
     na.add_argument("--min-vram-gb", type=float, default=16.0)
+    na.add_argument("--bobot", default="gpu=0.4,jagarimba=0.6", help="bagi: bobot pembagian sel per pekerja")
+    na.add_argument("--pekerja", default="gpu", help="unduh/jarak: nama pekerja (pemilik sel)")
+    na.add_argument("--tujuan-berkas", help="jarak: berkas berisi user@host server GPU (koordinator)")
+    na.add_argument("--maks-mbps", type=float, default=20.0, help="jarak: batas laju terima antarmuka")
 
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    atur_thread(a.thread)
+    import os
+
+    if os.environ.get("KAYU_TANPA_TORCH") != "1":  # torch tidak boleh diimpor di CPU tanpa SSE4.2/AVX
+        from kayu_obia.perangkat import atur_thread
+
+        atur_thread(a.thread)
 
     if a.perintah == "nasional":
         from pathlib import Path
@@ -75,11 +83,27 @@ def main(argv=None) -> int:
 
         akar = Path(a.akar) if a.akar else nasional.AKAR
         hanya = a.sel.split(",") if a.sel else None
-        if a.aksi == "siapkan":
+        if a.aksi == "rpc":  # dipanggil pekerja jarak jauh lewat ssh: JSON di stdin, JSON satu baris di stdout
+            import sys
+
+            print(json.dumps(nasional.rpc(akar, json.loads(sys.stdin.read())), ensure_ascii=False))
+            return 0
+        if a.aksi == "bagi":
+            bobot = {k: float(v) for k, v in (x.split("=") for x in a.bobot.split(","))}
+            hasil = nasional.Status(akar / "status.sqlite").tetapkan_pemilik(bobot)
+        elif a.aksi == "jarak":
+            from pathlib import Path as _P
+
+            from kayu_obia import pekerja_jarak
+
+            tujuan = _P(a.tujuan_berkas).read_text().strip()
+            wil = a.wilayah.split(",") if a.wilayah else None
+            hasil = {"pekerjaan": pekerja_jarak.jalankan(akar, tujuan, a.pekerja, wil, a.maks, maks_mbps=a.maks_mbps)}
+        elif a.aksi == "siapkan":
             hasil = nasional.siapkan(akar)
         elif a.aksi == "unduh":
             wil = a.wilayah.split(",") if a.wilayah else None
-            hasil = {"pekerjaan": nasional.jalankan_unduh(akar, hanya, a.maks, wilayah=wil),
+            hasil = {"pekerjaan": nasional.jalankan_unduh(akar, hanya, a.maks, wilayah=wil, pekerja=a.pekerja),
                      **nasional.ringkasan_status(akar)}
         elif a.aksi == "analisis":
             from kayu_obia import analisis_nasional as an

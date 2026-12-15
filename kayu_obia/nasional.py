@@ -7,7 +7,7 @@ Alur per (sel, periode), hemat RAM:
    `target_obs` pengamatan jernih; berhenti bila tambahannya kecil atau `maks_adegan` tercapai.
 4. Unduh: per (adegan, band) satu handle COG + WarpedVRT ke grid UTM 10 m sel; hanya jendela 1024x1024 yang
    jernih menurut masker kasar yang dibaca; hasil ditulis ke memmap renggang di disk (bukan RAM).
-5. Komposit median per strip 256 baris (torch.nanmedian) + masker SCL dengan pelebaran awan -> COG int16
+5. Komposit median per strip 256 baris (torch.nanmedian, atau numpy murni bila KAYU_TANPA_TORCH=1) + masker SCL dengan pelebaran awan -> COG int16
    (reflektansi x 10000, nodata -32768) dan COG n_valid (uint8). Memmap mentah dihapus setelah komposit jadi.
 
 Penjaga memori: bila MemAvailable sistem < `min_tersedia_gb`, proses berhenti sementara sampai pulih.
@@ -35,26 +35,26 @@ import sqlite3  # noqa: E402
 import time  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
-from datetime import date, datetime, timezone  # noqa: E402
+from datetime import date, datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
 import rasterio  # noqa: E402
 import shapely  # noqa: E402
-import torch  # noqa: E402
 from affine import Affine  # noqa: E402
 from rasterio.enums import Resampling  # noqa: E402
 from rasterio.vrt import WarpedVRT  # noqa: E402
 from rasterio.windows import Window  # noqa: E402
 from shapely.geometry import box  # noqa: E402
 
-from kayu_obia import sentinel2 as s2  # noqa: E402
+from kayu_obia import s2_dasar as s2  # noqa: E402
 
 log = logging.getLogger("kayu_obia.nasional")
 for _nama in ("rasterio", "pyogrio", "urllib3"):
     logging.getLogger(_nama).setLevel(logging.WARNING)
 
 AKAR = Path(os.environ.get("KAYU_AKAR", "/data/kayu_obia"))
+PEKERJA_UTAMA = "gpu"  # server GPU: pemegang status.sqlite (sumber kebenaran)
 UKURAN_SEL = 0.5
 BATAS_INDONESIA = (94.5, -11.5, 141.5, 6.5)
 PERIODE = {
@@ -116,6 +116,18 @@ def tunggu_memori(min_gb: float, lanjut_gb: float, cek=memori_tersedia_gb, tidur
         m = cek()
     dt = time.monotonic() - t0
     log.warning("memori pulih (%.1f GB) setelah %.0f dtk", m, dt)
+    return dt
+
+
+PENJAGA = None  # callable() -> detik menunggu; dipasang pekerja di server prod (jam sibuk, load, bandwidth)
+
+
+def jaga(cfg: dict | None = None) -> float:
+    """Titik jeda bersama: penjaga memori + penjaga tambahan (bila terpasang). Kembalikan detik menunggu."""
+    cfg = cfg or CFG_BAWAAN
+    dt = tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+    if PENJAGA is not None:
+        dt += PENJAGA()
     return dt
 
 
@@ -286,8 +298,12 @@ class Status:
         kol = {r[1] for r in self.db.execute("pragma table_info(sel)")}
         if "luas_darat_km2" not in kol:
             self.db.execute("alter table sel add column luas_darat_km2 real")
-        if "n_jendela" not in {r[1] for r in self.db.execute("pragma table_info(unduh)")}:
-            self.db.execute("alter table unduh add column n_jendela integer")
+        kol_u = {r[1] for r in self.db.execute("pragma table_info(unduh)")}
+        for k, t in (("n_jendela", "integer"), ("pekerja", "text"), ("lease_sampai", "text")):
+            if k not in kol_u:
+                self.db.execute(f"alter table unduh add column {k} {t}")
+        if "pemilik" not in {r[1] for r in self.db.execute("pragma table_info(sel)")}:
+            self.db.execute("alter table sel add column pemilik text")
 
     def ubah(self, sql: str, arg=()) -> None:
         for i in range(10):
@@ -302,37 +318,107 @@ class Status:
     def baris(self, sql: str, arg=()) -> list[sqlite3.Row]:
         return self.db.execute(sql, arg).fetchall()
 
-    def reset_macet(self) -> None:
-        """Pekerjaan yang terputus (proses mati) kembali ke antrean."""
-        self.ubah("update unduh set status='antre' where status='unduh'")
-        self.ubah("update analisis set status='antre' where status='proses'")
+    def reset_macet(self, pekerja: str = PEKERJA_UTAMA) -> None:
+        """Pekerjaan milik `pekerja` yang terputus (proses mati) kembali ke antrean. Klaim pekerja lain tidak
+        disentuh (mereka kedaluwarsa sendiri lewat lease). Baris lama tanpa pekerja = milik pekerja utama."""
+        if pekerja == PEKERJA_UTAMA:
+            self.ubah("update unduh set status='antre', pekerja=null, lease_sampai=null where status='unduh' and "
+                      "(pekerja=? or pekerja is null)", (pekerja,))
+            self.ubah("update analisis set status='antre' where status='proses'")
+        else:
+            self.ubah("update unduh set status='antre', pekerja=null, lease_sampai=null where status='unduh' and "
+                      "pekerja=?", (pekerja,))
+
+    def tetapkan_pemilik(self, bobot: dict[str, float]) -> dict[str, int]:
+        """Bagi sel antre secara deterministik dan berselang-seling menurut bobot (round robin berbobot halus,
+        urut prioritas yang sama). Pemilik yang sudah tercatat tidak diubah -> tetap saat dilanjutkan."""
+        sel = [r["sel"] for r in self.baris(
+            "select s.sel from sel s where exists (select 1 from unduh u where u.sel=s.sel and "
+            "u.status!='dilewati') order by s.urut")]
+        pemilik_lama = {r["sel"]: r["pemilik"] for r in self.baris("select sel, pemilik from sel")}
+        kredit = {k: 0.0 for k in bobot}
+        total = sum(bobot.values())
+        hit: dict[str, int] = {k: 0 for k in bobot}
+        for sid in sel:
+            for k in kredit:
+                kredit[k] += bobot[k]
+            pilih = max(sorted(kredit), key=lambda k: kredit[k])
+            kredit[pilih] -= total
+            if pemilik_lama.get(sid) is None:
+                self.ubah("update sel set pemilik=? where sel=?", (pilih, sid))
+            hit[pemilik_lama.get(sid) or pilih] = hit.get(pemilik_lama.get(sid) or pilih, 0) + 1
+        return hit
 
     def ambil_unduh(self, hanya: list[str] | None = None, maks_percobaan: int = 3,
-                    wilayah: list[str] | None = None):
+                    wilayah: list[str] | None = None, pekerja: str = PEKERJA_UTAMA, lease_menit: int = 240,
+                    curi: bool = True):
+        """Klaim atomik satu (sel, periode). Urutan: sel milik sendiri (urut prioritas), lalu -- bila habis dan
+        `curi` -- sel milik pekerja lain dari UJUNG antreannya. Klaim yang lease-nya kedaluwarsa boleh diambil."""
+        now = sekarang()
+        lease = (datetime.now(timezone.utc) + timedelta(minutes=lease_menit)).strftime("%Y-%m-%dT%H:%M:%SZ")
         filt = ""
-        arg: list = [maks_percobaan]
+        arg: list = [maks_percobaan, now]
         if hanya:
             filt = f" and u.sel in ({','.join('?' * len(hanya))})"
             arg += hanya
         if wilayah:
             filt += f" and s.wilayah in ({','.join('?' * len(wilayah))})"
             arg += wilayah
-        r = self.baris(
-            "select u.sel, u.periode from unduh u join sel s using(sel) where (u.status='antre' or "
-            "(u.status='gagal' and u.percobaan < ?))" + filt +
-            " order by (u.status='gagal'), s.urut, u.periode limit 1", arg)
-        if not r:
-            return None
-        self.ubah("update unduh set status='unduh', mulai=?, diperbarui=? where sel=? and periode=?",
-                  (sekarang(), sekarang(), r[0]["sel"], r[0]["periode"]))
-        return r[0]["sel"], r[0]["periode"]
+        milik = f"coalesce(s.pemilik, '{PEKERJA_UTAMA}')"
+        if not curi:
+            filt += f" and {milik}=?"
+            arg.append(pekerja)
+        arg += [pekerja, pekerja]
+        for i in range(30):
+            try:
+                self.db.execute("begin immediate")
+                break
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or i == 29:
+                    raise
+                time.sleep(2)
+        try:
+            r = self.db.execute(
+                "select u.sel, u.periode from unduh u join sel s using(sel) where (u.status='antre' or "
+                "(u.status='gagal' and u.percobaan < ?) or (u.status='unduh' and u.lease_sampai < ?))" + filt +
+                f" order by ({milik} != ?), (u.status='gagal'), "
+                f"case when {milik} = ? then s.urut else -s.urut end, u.periode limit 1", arg).fetchall()
+            if r:
+                self.db.execute("update unduh set status='unduh', pekerja=?, lease_sampai=?, mulai=?, diperbarui=? "
+                                "where sel=? and periode=?", (pekerja, lease, now, now, r[0]["sel"], r[0]["periode"]))
+            self.db.execute("commit")
+        except Exception:
+            self.db.execute("rollback")
+            raise
+        return (r[0]["sel"], r[0]["periode"]) if r else None
 
-    def tandai_unduh(self, sel: str, periode: str, status: str, **kolom) -> None:
+    def perpanjang(self, sel: str, periode: str, pekerja: str, lease_menit: int = 240) -> bool:
+        lease = (datetime.now(timezone.utc) + timedelta(minutes=lease_menit)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c = self.db.execute("update unduh set lease_sampai=?, diperbarui=? where sel=? and periode=? and "
+                            "status='unduh' and pekerja=?", (lease, sekarang(), sel, periode, pekerja))
+        return c.rowcount == 1
+
+    def tandai_unduh(self, sel: str, periode: str, status: str, pekerja: str | None = None, **kolom) -> bool:
+        """Perbarui status; bila `pekerja` diberikan, hanya berlaku bila klaim masih milik pekerja itu."""
         kolom["status"] = status
         kolom["diperbarui"] = sekarang()
+        if status != "unduh":
+            kolom["lease_sampai"] = None
         set_ = ", ".join(f"{k}=?" for k in kolom)
         tambah = ", percobaan=percobaan+1" if status in ("selesai", "gagal") else ""
-        self.ubah(f"update unduh set {set_}{tambah} where sel=? and periode=?", (*kolom.values(), sel, periode))
+        syarat, arg = "", []
+        if pekerja is not None:
+            syarat, arg = " and pekerja=?", [pekerja]
+        for i in range(10):
+            try:
+                c = self.db.execute(f"update unduh set {set_}{tambah} where sel=? and periode=?{syarat}",
+                                    (*kolom.values(), sel, periode, *arg))
+                return c.rowcount == 1
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or i == 9:
+                    raise
+                time.sleep(2)
+        return False
 
     def siap_analisis(self, maks_percobaan: int = 3) -> list[str]:
         r = self.baris(
@@ -558,6 +644,8 @@ def unduh_aset(href: str, grid: s2.Grid, jendela: list[Window], path: Path, dtyp
                     resampling=resampling, src_nodata=0, nodata=0,
                 ) as vrt:
                     while sisa:
+                        if PENJAGA is not None:
+                            PENJAGA()
                         w = sisa[0]
                         r0, c0 = int(w.row_off), int(w.col_off)
                         arr = np.ascontiguousarray(vrt.read(1, window=w).astype(dtype, copy=False))
@@ -597,17 +685,19 @@ def masker_darat(sel: Sel, kasar: s2.Grid, akar: Path) -> np.ndarray | None:
     if not vg.exists():
         return None
     import pyogrio
+    import pyogrio.raw
     from pyproj import Transformer
     from rasterio.features import rasterize
     from scipy import ndimage
 
-    df = pyogrio.read_dataframe(vg, layer="kabupaten", bbox=sel.poligon.buffer(0.05).bounds, columns=[])
-    if not len(df):
+    # pyogrio.raw (tanpa geopandas/pandas: pekerja jagarimba hanya punya numpy/rasterio/shapely)
+    _, _, wkb, _ = pyogrio.raw.read(vg, layer="kabupaten", bbox=sel.poligon.buffer(0.05).bounds, columns=[])
+    if wkb is None or not len(wkb):
         return np.zeros((kasar.height, kasar.width), bool)
     ubah = Transformer.from_crs(4326, kasar.crs, always_xy=True).transform
     from kayu_obia.poligon import ubah_geom
 
-    geoms = [ubah_geom(g, ubah) for g in df.geometry if g is not None and not g.is_empty]
+    geoms = [ubah_geom(g, ubah) for g in shapely.from_wkb(wkb) if g is not None and not g.is_empty]
     m = rasterize([(g, 1) for g in geoms], out_shape=(kasar.height, kasar.width), transform=kasar.transform,
                   fill=0, all_touched=True, dtype="uint8").astype(bool)
     return ndimage.binary_dilation(m, iterations=1)
@@ -616,19 +706,74 @@ def masker_darat(sel: Sel, kasar: s2.Grid, akar: Path) -> np.ndarray | None:
 # ---------------------------------------------------------------- komposit
 
 
-def _lebarkan(m: torch.Tensor, r: int) -> torch.Tensor:
-    """Pelebaran biner persegi (T, H, W) dengan max_pool2d."""
+def tanpa_torch() -> bool:
+    """KAYU_TANPA_TORCH=1: jangan pernah mengimpor torch (CPU tanpa SSE4.2/AVX -> SIGILL yang tak tertangkap)."""
+    return os.environ.get("KAYU_TANPA_TORCH", "") == "1"
+
+
+def _lebarkan(m, r: int):
+    """Pelebaran biner persegi (T, H, W) dengan max_pool2d (tensor torch bool)."""
+    import torch
+
     if r <= 0:
         return m
     return torch.nn.functional.max_pool2d(m.float()[:, None], 2 * r + 1, stride=1, padding=r)[:, 0] > 0
+
+
+def _lebarkan_np(m: np.ndarray, r: int) -> np.ndarray:
+    """Padanan numpy `_lebarkan`: pelebaran persegi (2r+1) per lapis T, tepi dianggap 0."""
+    if r <= 0:
+        return m
+    from scipy import ndimage
+
+    return ndimage.maximum_filter(m, size=(1, 2 * r + 1, 2 * r + 1), mode="constant", cval=False)
+
+
+def median_bawah_np(x: np.ndarray) -> np.ndarray:
+    """Median sepanjang sumbu 0 yang mengabaikan NaN, mengambil nilai tengah BAWAH untuk jumlah genap
+    (sama dengan torch.nanmedian). NaN bila semua NaN."""
+    urut = np.sort(x, axis=0)  # NaN di akhir
+    k = np.isfinite(x).sum(0)
+    idx = np.maximum(k - 1, 0) // 2
+    med = np.take_along_axis(urut, idx[None], axis=0)[0]
+    return np.where(k > 0, med, np.float32(np.nan)).astype(np.float32)
 
 
 def komposit_strip(dn: np.ndarray, scl: np.ndarray, skala: np.ndarray, offset: np.ndarray, scl_valid,
                    pel_px: int, potong: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     """dn (T, B, h, W) uint16, scl (T, h, W) uint8 -> (median int16 (B, h', W), n_valid uint8 (h', W)).
 
-    `potong` = (atas, bawah) baris halo yang dibuang setelah pelebaran awan. Median dihitung per band agar
-    memori puncak ~ T x h x W x 4 byte (bukan x jumlah band)."""
+    `potong` = (atas, bawah) baris halo yang dibuang setelah pelebaran awan. Median per band (puncak memori
+    ~ T x h x W x 4 byte). Mesin torch, atau numpy murni bila KAYU_TANPA_TORCH=1 (hasil identik, lihat tes)."""
+    if tanpa_torch():
+        return komposit_strip_np(dn, scl, skala, offset, scl_valid, pel_px, potong)
+    return komposit_strip_torch(dn, scl, skala, offset, scl_valid, pel_px, potong)
+
+
+def komposit_strip_np(dn, scl, skala, offset, scl_valid, pel_px, potong):
+    ok = np.isin(scl, list(scl_valid))
+    ok &= ~_lebarkan_np(np.isin(scl, SCL_AWAN), pel_px)
+    ok &= (dn > 0).all(1)
+    a, b = potong
+    hh = ok.shape[1]
+    ok = ok[:, a: hh - b]
+    n_band = dn.shape[1]
+    keluar = np.empty((n_band, hh - a - b, dn.shape[3]), np.int16)
+    for i in range(n_band):
+        x = dn[:, i, a: hh - b].astype(np.float32)
+        x *= skala[:, i].astype(np.float32)[:, None, None]
+        x += offset[:, i].astype(np.float32)[:, None, None]
+        x[~ok] = np.nan
+        med = median_bawah_np(x)
+        del x
+        keluar[i] = np.where(np.isfinite(med), np.clip(np.round(med * np.float32(10000)), -32767, 32767),
+                             NODATA).astype(np.int16)
+    return keluar, ok.sum(0).astype(np.uint8)
+
+
+def komposit_strip_torch(dn, scl, skala, offset, scl_valid, pel_px, potong):
+    import torch
+
     s = torch.from_numpy(np.ascontiguousarray(scl))
     ok = torch.isin(s, torch.tensor(list(scl_valid), dtype=s.dtype))
     awan = torch.isin(s, torch.tensor(SCL_AWAN, dtype=s.dtype))
@@ -731,7 +876,7 @@ def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = N
             j, k, href, jendela, path, dt, rs = t
             if j in gagal or path.with_suffix(".ok").exists():
                 return
-            tunggu += tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+            tunggu += jaga(cfg)
             try:
                 unduh_aset(href, grid, jendela, path, dt, rs)
                 path.with_suffix(".ok").touch()
@@ -769,7 +914,7 @@ def komposit_sel(sel: Sel, periode: str, akar: Path = AKAR, cfg: dict | None = N
         with rasterio.open(p_kom, "w", **_profil_cog(grid, len(s2.BAND), "int16", NODATA)) as dst, \
                 rasterio.open(p_nv, "w", **_profil_cog(grid, 1, "uint8", None)) as dnv:
             for r0 in range(0, H, strip):
-                tunggu += tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
+                tunggu += jaga(cfg)
                 r1 = min(H, r0 + strip)
                 h0, h1 = max(0, r0 - pel), min(H, r1 + pel)
                 dn = np.stack([np.stack([baris(j, k, h0, h1) for k in s2.BAND]) for j in pakai])
@@ -839,32 +984,94 @@ def bersihkan_tmp(st: Status, akar: Path, maks_percobaan: int) -> None:
 
 
 def jalankan_unduh(akar: Path = AKAR, hanya: list[str] | None = None, maks: int | None = None,
-                   cfg: dict | None = None, wilayah: list[str] | None = None) -> int:
+                   cfg: dict | None = None, wilayah: list[str] | None = None, pekerja: str = PEKERJA_UTAMA,
+                   st=None, setelah=None, curi: bool = True) -> int:
+    """Pekerja unduh. `st`: Status lokal (bawaan) atau koordinator jarak jauh (StatusJarak). `setelah(sid,
+    periode, info)`: dipanggil setelah komposit jadi (mis. kirim ke server GPU) sebelum ditandai selesai."""
     cfg = {**CFG_BAWAAN, **(cfg or {})}
     signal.signal(signal.SIGTERM, _sinyal)
-    st = Status(akar / "status.sqlite")
-    st.reset_macet()
-    bersihkan_tmp(st, akar, int(cfg["maks_percobaan"]))
+    lokal = st is None
+    st = st or Status(akar / "status.sqlite")
+    st.reset_macet(pekerja)
+    if lokal:
+        bersihkan_tmp(st, akar, int(cfg["maks_percobaan"]))
     n = 0
     while not _BERHENTI and (maks is None or n < maks):
         if (akar / "BERHENTI_UNDUH").exists():
             log.warning("berkas BERHENTI_UNDUH ada: keluar")
             break
-        tunggu_memori(cfg["min_tersedia_gb"], cfg["lanjut_tersedia_gb"])
-        job = st.ambil_unduh(hanya, int(cfg["maks_percobaan"]), wilayah)
+        jaga(cfg)
+        job = st.ambil_unduh(hanya, int(cfg["maks_percobaan"]), wilayah, pekerja=pekerja, curi=curi)
         if job is None:
             log.info("antrean unduh kosong")
             break
         sid, periode = job
+        if not lokal:  # pekerja jarak jauh: tmp pekerjaan lain (klaimnya sudah dilepas) tidak dilanjutkan
+            for d in (akar / "tmp").glob("*"):
+                if d.name != f"{sid}_{periode}":
+                    shutil.rmtree(d, ignore_errors=True)
         try:
             info = komposit_sel(sel_dari_id(sid), periode, akar, cfg)
-            st.tandai_unduh(sid, periode, "selesai", pesan=None, **info)
+            if setelah is not None:
+                st.perpanjang(sid, periode, pekerja)
+                setelah(sid, periode, info)
+            if not st.tandai_unduh(sid, periode, "selesai", pekerja=pekerja, pesan=None, **info):
+                log.warning("%s/%s: klaim sudah bukan milik %s saat ditandai selesai", sid, periode, pekerja)
         except Exception as e:  # noqa: BLE001 - catat, lanjut ke sel lain
             log.exception("%s/%s gagal", sid, periode)
-            st.tandai_unduh(sid, periode, "gagal", pesan=f"{type(e).__name__}: {str(e)[:300]}")
-            bersihkan_tmp(st, akar, int(cfg["maks_percobaan"]))
+            st.tandai_unduh(sid, periode, "gagal", pekerja=pekerja,
+                            pesan=f"{pekerja}: {type(e).__name__}: {str(e)[:280]}")
+            if lokal:
+                bersihkan_tmp(st, akar, int(cfg["maks_percobaan"]))
         n += 1
     return n
+
+
+# ---------------------------------------------------------------- koordinasi jarak jauh (RPC lewat ssh)
+
+
+def sha256_berkas(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def rpc(akar: Path, minta: dict) -> dict:
+    """Satu panggilan koordinator di server GPU (pekerja jarak jauh memanggilnya lewat ssh, JSON di stdin).
+
+    aksi: ambil | tandai | perpanjang | reset | pasang_komposit."""
+    st = Status(akar / "status.sqlite")
+    aksi = minta["aksi"]
+    if aksi == "ambil":
+        j = st.ambil_unduh(minta.get("hanya"), int(minta.get("maks_percobaan", 3)), minta.get("wilayah"),
+                           pekerja=minta["pekerja"], lease_menit=int(minta.get("lease_menit", 240)),
+                           curi=bool(minta.get("curi", True)))
+        return {"job": list(j) if j else None}
+    if aksi == "tandai":
+        ok = st.tandai_unduh(minta["sel"], minta["periode"], minta["status"], pekerja=minta["pekerja"],
+                             **minta.get("kolom", {}))
+        return {"ok": ok}
+    if aksi == "perpanjang":
+        return {"ok": st.perpanjang(minta["sel"], minta["periode"], minta["pekerja"],
+                                    int(minta.get("lease_menit", 240)))}
+    if aksi == "reset":
+        st.reset_macet(minta["pekerja"])
+        return {"ok": True}
+    if aksi == "pasang_komposit":
+        # berkas .part sudah dikirim (rsync); cocokkan sha256 lalu pindahkan atomik ke tempatnya
+        folder = akar / "komposit" / minta["periode"]
+        for nama, sha in minta["berkas"].items():
+            part = folder / f".{nama}.part"
+            if not part.exists() or sha256_berkas(part) != sha:
+                return {"ok": False, "pesan": f"checksum {nama} tidak cocok"}
+        for nama in minta["berkas"]:
+            os.replace(folder / f".{nama}.part", folder / nama)
+        return {"ok": True}
+    raise ValueError(f"aksi rpc tidak dikenal: {aksi}")
 
 
 # ---------------------------------------------------------------- ringkasan status

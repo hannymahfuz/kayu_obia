@@ -323,6 +323,16 @@ def _item_dari_stac(item_id: str, url: str = s2.URL_STAC):
     return r[0] if r else None
 
 
+def _tanggal_citra(st, sid: str, items: list[str]) -> str | None:
+    """Tanggal akuisisi (YYYY-MM-DD) terbaru dari adegan yang dipakai untuk sel ini; None bila tidak tercatat."""
+    if not items:
+        return None
+    r = st.baris(f"select max(tanggal) t from adegan_baru where sel=? and item in ({','.join('?' * len(items))})",
+                 (sid, *items))
+    t = (r[0]["t"] or "") if r else ""
+    return t[:10] or None
+
+
 def jalankan_harian(akar: Path = n.AKAR, cfg: dict | None = None, cari=cari_stac_harian, cek_jernih=None,
                     nasional_aktif=None, proses=proses_sel, analisis=None, ambil_item=_item_dari_stac,
                     waktu: datetime | None = None) -> dict:
@@ -352,15 +362,27 @@ def jalankan_harian(akar: Path = n.AKAR, cfg: dict | None = None, cari=cari_stac
             st.ubah("insert into penanda values ('stac_harian', ?) on conflict(kunci) do update set nilai=excluded.nilai",
                     (_iso(waktu),))
             aktif = (nasional_aktif or unit_aktif)()
+            # Batas wilayah pemrosesan (mis. KAYU_HARIAN_WILAYAH=sumatra saat Kalimantan dijeda). Deteksi adegan baru
+            # tetap untuk semua sel, jadi adegan wilayah lain tetap tercatat 'antre' dan diproses saat dilanjutkan.
+            wil = cfg.get("wilayah") or [w for w in os.environ.get("KAYU_HARIAN_WILAYAH", "").split(",") if w.strip()]
+            wil = [w.strip().lower() for w in wil]
+            f_wil, a_wil = (f" and s.wilayah in ({','.join('?' * len(wil))})", wil) if wil else ("", [])
+            ring["wilayah"] = wil or "semua"
             antre = st.baris(
                 "select a.sel, group_concat(a.item) items, max(a.tanggal) t from adegan_baru a join sel s using(sel) "
                 "join unduh u1 on u1.sel=a.sel and u1.periode=? and u1.status='selesai' "
                 "join unduh u2 on u2.sel=a.sel and u2.periode=? and u2.status='selesai' "
                 "join analisis an on an.sel=a.sel and an.status='selesai' "
-                "where a.status='antre' group by a.sel order by s.urut", (n.PERIODE_ACUAN, n.PERIODE_KINI))
+                "where a.status='antre'" + f_wil + " group by a.sel order by s.urut",
+                (n.PERIODE_ACUAN, n.PERIODE_KINI, *a_wil))
             ring["sel_siap_diproses"] = len(antre)
             ring["sel_menunggu_komposit_awal"] = st.baris(
-                "select count(distinct sel) n from adegan_baru where status='antre'")[0]["n"] - len(antre)
+                "select count(distinct a.sel) n from adegan_baru a join sel s using(sel) where a.status='antre'" + f_wil,
+                a_wil)[0]["n"] - len(antre)
+            if wil:
+                ring["sel_ditunda_wilayah_lain"] = st.baris(
+                    "select count(distinct a.sel) n from adegan_baru a join sel s using(sel) where a.status='antre' "
+                    f"and coalesce(s.wilayah,'') not in ({','.join('?' * len(wil))})", wil)[0]["n"]
             ring["diproses"], ring["gagal"], ring["kandidat_baru_per_provinsi"] = [], [], {}
             if aktif:
                 ring["mode"] = "hanya_antre (unduhan nasional kayu-unduh masih berjalan)"
@@ -369,9 +391,9 @@ def jalankan_harian(akar: Path = n.AKAR, cfg: dict | None = None, cari=cari_stac
                 if analisis is None:
                     from kayu_obia import analisis_nasional as an
 
-                    def analisis(sid, sumber):
+                    def analisis(sid, sumber, tanggal):
                         return an.analisis_sel(sid, akar, perangkat=an.pilih_perangkat_aman(),
-                                               tanggal=waktu.date().isoformat(), sumber=sumber)
+                                               tanggal=tanggal, sumber=sumber)
                 for row in antre[: int(cfg["maks_sel_per_hari"])]:
                     sid = row["sel"]
                     ids = row["items"].split(",")
@@ -380,7 +402,10 @@ def jalankan_harian(akar: Path = n.AKAR, cfg: dict | None = None, cari=cari_stac
                             its = [x for x in (ambil_item(i) for i in ids) if x is not None]
                             info = proses(sid, its, akar, cfg)
                             dipakai = info["adegan_dipakai"]
-                            hasil = analisis(sid, ",".join(dipakai)) if dipakai else None
+                            # Tanggal kejadian = tanggal CITRA terbaru yang dipakai (bukan tanggal proses), agar riwayat
+                            # BARU/BERLANJUT/HILANG mengikuti waktu akuisisi Sentinel-2.
+                            tgl_citra = _tanggal_citra(st, sid, dipakai) or waktu.date().isoformat()
+                            hasil = analisis(sid, ",".join(dipakai), tgl_citra) if dipakai else None
                         for i in ids:
                             st.ubah("update adegan_baru set status=?, diperbarui=? where sel=? and item=?",
                                     ("diproses" if i in dipakai else "dilewati", n.sekarang(), sid, i))
@@ -390,6 +415,7 @@ def jalankan_harian(akar: Path = n.AKAR, cfg: dict | None = None, cari=cari_stac
                         for p, c in baru.items():
                             ring["kandidat_baru_per_provinsi"][p] = ring["kandidat_baru_per_provinsi"].get(p, 0) + c
                         ring["diproses"].append({"sel": sid, "adegan": dipakai, "n_jendela": info["n_jendela"],
+                                                 "tanggal_citra": tgl_citra if dipakai else None,
                                                  "kejadian": (hasil or {}).get("kejadian")})
                     except Exception as e:  # noqa: BLE001
                         log.exception("harian %s gagal", sid)

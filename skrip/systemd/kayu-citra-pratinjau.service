@@ -1,0 +1,16 @@
+[Unit]
+Description=kayu_obia pratinjau RGB 3857 dari komposit baru/berubah (untuk server citra)
+
+[Service]
+Type=oneshot
+Slice=kayu.slice
+WorkingDirectory=/data/kayu_obia
+Environment=KAYU_AKAR=/data/kayu_obia GDAL_CACHEMAX=256
+MemoryMax=3G
+MemorySwapMax=0
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+ExecStart=/data/kayu_obia/.venv/bin/python -m kayu_obia.citra pratinjau
+StandardOutput=append:/data/kayu_obia/log/citra-pratinjau.log
+StandardError=append:/data/kayu_obia/log/citra-pratinjau.log

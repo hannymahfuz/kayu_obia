@@ -1,0 +1,19 @@
+[Unit]
+Description=kayu_obia server petak citra Sentinel-2 sebelum/sesudah (diproksikan BE KayuObiaUji/citra; jaringan internal)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/kayu_obia
+Environment=KAYU_AKAR=/data/kayu_obia GDAL_CACHEMAX=256 GDAL_NUM_THREADS=1
+MemoryMax=2G
+MemorySwapMax=0
+Nice=5
+Restart=on-failure
+RestartSec=10
+ExecStart=/data/kayu_obia/.venv/bin/python -m kayu_obia.citra layani --host 0.0.0.0 --port 8765
+StandardOutput=append:/data/kayu_obia/log/citra-unit.log
+StandardError=append:/data/kayu_obia/log/citra-unit.log
+
+[Install]
+WantedBy=default.target

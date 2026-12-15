@@ -1,8 +1,17 @@
+import os
+
 import numpy as np
 import pytest
-import torch
 
-from kayu_obia import sintetis
+if os.environ.get("KAYU_TANPA_TORCH") == "1":  # server tanpa SSE4.2/AVX: torch tidak boleh diimpor
+    collect_ignore = ["test_alur.py", "test_aturan.py", "test_fitur.py", "test_konfigurasi.py", "test_poligon.py",
+                      "test_segmentasi.py", "test_nasional.py", "test_harian.py"]
+    torch = None
+    sintetis = None
+else:
+    import torch
+
+    from kayu_obia import sintetis
 
 
 @pytest.fixture(scope="session")
@@ -22,4 +31,5 @@ def citra_dua_wilayah():
 @pytest.fixture(autouse=True)
 def _seed():
     np.random.seed(0)
-    torch.manual_seed(0)
+    if torch is not None:
+        torch.manual_seed(0)
