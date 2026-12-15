@@ -6,7 +6,7 @@ Salinan berkas kerja dari `D:\app\dss` (Windows Server) per 15 Des 2026, di luar
 |---|---|
 | `claude-agents/` | definisi subagent Claude Code; salin ke `<akar kerja>/.claude/agents/` |
 | `handover/`, `catatan/` | handover 7 Des 2026, tugas terbuka, brief, rancangan, laporan uji GPU |
-| `dokumen/pengawasan/` | Excel pengawasan proyek terhadap KAK + skrip pembuatnya + laporan |
+| `dss/dokumen/output/pengawasan/` | Excel pengawasan proyek terhadap KAK + skrip pembuatnya + laporan |
 | `tugas-kayu-sumatra/`, `tugas-kayu-obia-uji/` | SQL/skrip muat kandidat tumpukan kayu ke DB `dkss_dev` |
 | `tugas-ksdae-satwa/` | SQL layer satwa KSDAE |
 | `mockup/` | mockup menu |

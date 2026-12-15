@@ -54,7 +54,7 @@ Gerbang tes: BE `dotnet test` (3.029 lulus; 1 gagal lama `AkpsRnrCheckTests.Shp_
 ### 4.3 Lain-lain
 - Layer satwa KSDAE (Lanskap Harimau, Kantong dan Koridor Gajah): `tugas-ksdae-satwa/`, BE `KsdaePilotKk`.
 - SIPANTAU pindah `/posko` → `/sipantau` (11 Des); APK mobile baru belum dibangun.
-- Agen `penjaga-proyek` + Excel pengawasan terhadap KAK: `dokumen/pengawasan/PENGAWASAN-PROYEK-JAGA-RIMBA.xlsx`, `buat_pengawasan.py`, `laporan-2026-12-15.md`. Capaian awal ±34% dari 74 butir; pembaruan siang oleh sesi lain mencatat 39,7% (lihat laporan). Kesenjangan terbesar: dokumen Roadmap, UML/DFD/ERD, UAT, pelatihan, video, citra NICFI/Gaofen.
+- Agen `penjaga-proyek` + Excel pengawasan terhadap KAK: `dss/dokumen/output/pengawasan/PENGAWASAN-PROYEK-JAGA-RIMBA.xlsx`, `buat_pengawasan.py`, `laporan-2026-12-15.md`. Capaian awal ±34% dari 74 butir; pembaruan siang oleh sesi lain mencatat 39,7% (lihat laporan). Kesenjangan terbesar: dokumen Roadmap, UML/DFD/ERD, UAT, pelatihan, video, citra NICFI/Gaofen.
 
 ## 5. NAS dan citra Vantor (15 Des)
 

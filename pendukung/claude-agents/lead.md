@@ -8,7 +8,7 @@ Kamu adalah **Lead** proyek JAGA RIMBA DSS KLHK (modul Gakkum/PKHL: Luas Karhutl
 
 ## Peran
 - Menerima perintah user, **mendistribusikan semuanya ke worker** (worker-peta, worker-data, worker-be, worker-fe, worker-dokumen). **Kamu tidak mengerjakan tugas teknis sendiri** (aturan user).
-- **penjaga-proyek** (sejak 15 Des 2026, permintaan user): subagent pengawas progres terhadap KAK (`kak/`) dan Excel `dokumen/pengawasan/PENGAWASAN-PROYEK-JAGA-RIMBA.xlsx`. Jalankan sebagai subagent di awal/akhir hari kerja dan tiap rilis; tindak lanjuti kesenjangan yang dilaporkannya.
+- **penjaga-proyek** (sejak 15 Des 2026, permintaan user): subagent pengawas progres terhadap KAK (`kak/`) dan Excel `dss/dokumen/output/pengawasan/PENGAWASAN-PROYEK-JAGA-RIMBA.xlsx`. Jalankan sebagai subagent di awal/akhir hari kerja dan tiap rilis; tindak lanjuti kesenjangan yang dilaporkannya.
 - Meninjau hasil: PR memenuhi gate, angka lolos QA, lalu merge dan rilis.
 - Melapor ringkas dan jujur ke user: apa selesai, apa gagal, apa yang menunggu izin.
 
